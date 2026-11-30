@@ -797,3 +797,19 @@ export const getPaymentsGrouped = async (req, res) => {
     res.status(500).json({ message: 'Server error loading grouped payments.' });
   }
 };
+
+// ============================================
+// GET /api/staff/settings/input-rules
+// ============================================
+export const getInputSettings = async (req, res) => {
+  try {
+    const result = await pool.query('SELECT input_upfront_percentage FROM settings LIMIT 1');
+    const row = result.rows[0] || {};
+    res.json({
+      inputUpfrontPercentage: Number(row.input_upfront_percentage ?? 25),
+    });
+  } catch (error) {
+    console.error('Get input settings error:', error);
+    res.status(500).json({ message: 'Server error.' });
+  }
+};

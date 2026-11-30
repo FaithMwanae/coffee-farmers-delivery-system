@@ -8,8 +8,9 @@ import {
   getMyAdvances,
   getPaymentDetails,
   updatePaymentDetails,
-  requestInput, // ⭐ Import requestInput
-  getMyInputs,  // ⭐ Import getMyInputs
+  requestInput,
+  getMyInputs,
+  getAvailableInputs, // ⭐ NEW IMPORT
 } from '../controllers/farmerController.js';
 import { authenticate } from '../middleware/auth.js';
 import { allowRoles } from '../middleware/roleCheck.js';
@@ -42,8 +43,9 @@ router.get('/advances/eligibility', getAdvanceEligibility);
 router.get('/advances', getMyAdvances);
 router.post('/advances/request', requestAdvance);
 
-// ⭐ Farm Inputs routes
+// Farm Inputs routes
 router.get('/inputs', getMyInputs);
 router.post('/inputs/request', requestInput);
+router.get('/inputs/inventory', getAvailableInputs); // ⭐ NEW ROUTE
 
 export default router;

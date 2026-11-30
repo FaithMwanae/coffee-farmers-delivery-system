@@ -4,6 +4,7 @@ import {
   getAllFarmers, registerFarmer, getAllTransactions,
   recordTransaction, getReportSummary, getChartData,
   getFarmerAdvanceInfo, getPaymentsGrouped,
+  getInputSettings, // ⭐ NEW IMPORT
 } from '../controllers/staffController.js';
 
 import { authenticate } from '../middleware/auth.js';
@@ -43,7 +44,12 @@ router.get('/payments/grouped', getPaymentsGrouped);
 router.get('/reports/summary', getReportSummary);
 router.get('/charts', getChartData);
 
-// ⭐ NOTE: Payment Schedule, Release, and STK Push logic have been moved to paymentRoutes.js
-// which is mounted at /api/payments in server.js
+// ============================================
+// STAFF SETTINGS
+// ============================================
+router.get('/settings/input-rules', getInputSettings); // ⭐ NEW ROUTE
+
+// Payment Schedule, Release, and STK Push logic are in paymentRoutes.js
+// mounted at /api/payments in server.js
 
 export default router;
