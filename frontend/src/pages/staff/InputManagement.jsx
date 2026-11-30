@@ -7,7 +7,7 @@ import DataTable from '../../components/common/DataTable';
 import PageHeader from '../../components/common/PageHeader';
 import { toast } from 'react-toastify';
 
-// ⭐ Import export libraries
+// Import export libraries
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -66,7 +66,11 @@ const InputManagement = () => {
 
   const openIssueModal = (input) => {
     setSelected(input);
-    setUnitCost(''); 
+    
+    // AUTOMATE PRICE: Check all possible property names sent from the backend
+    const autoPrice = input.unitCost ?? input.unit_cost ?? input.price ?? '';
+    setUnitCost(autoPrice);
+    
     setPaymentMethod('Cash'); 
     setReference('');         
     setShowModal(true);
@@ -243,7 +247,7 @@ const InputManagement = () => {
             <Nav.Item><Nav.Link active={tab === 'history'} onClick={() => setTab('history')}>Issued History</Nav.Link></Nav.Item>
           </Nav>
 
-          {/* ⭐ EXPORT BUTTONS - Only show on History Tab */}
+          {/* EXPORT BUTTONS - Only show on History Tab */}
           {tab === 'history' && history.length > 0 && (
             <Dropdown align="end">
               <Dropdown.Toggle variant="outline-secondary" size="sm" id="dropdown-export" className="me-3">
@@ -279,8 +283,9 @@ const InputManagement = () => {
           <Modal.Body>
             {selected && (
               <>
+                {/* Adjusted text to read more naturally */}
                 <Alert variant="info" className="small">
-                  Issuing <strong>{selected.quantity} {selected.unit} {selected.inputType}</strong> to <strong>{selected.farmerName}</strong>.
+                  Issuing <strong>{selected.quantity} {selected.unit}</strong> of <strong>{selected.inputType}</strong> to <strong>{selected.farmerName}</strong>.
                 </Alert>
                 
                 <Form.Group className="mb-3">
