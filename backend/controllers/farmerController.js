@@ -6,12 +6,12 @@ const getFarmerForUser = async (userId) => {
   return result.rows[0];
 };
 
-// ⭐ Helper: Format Kenyan phone numbers to strict 2547... or 2541... 12 digits
+// Helper: Format Kenyan phone numbers to strict 2547... or 2541... 12 digits
 const formatKenyanPhone = (phone) => {
   if (!phone) return null;
-  let cleaned = String(phone).replace(/\D/g, ''); // Remove spaces, +, -
+  let cleaned = String(phone).replace(/\D/g, '');
   if (cleaned.startsWith('0')) cleaned = '254' + cleaned.slice(1);
-  if (cleaned.length > 12) cleaned = cleaned.slice(0, 12); // Force 12 digits
+  if (cleaned.length > 12) cleaned = cleaned.slice(0, 12);
   return cleaned;
 };
 
@@ -51,14 +51,13 @@ export const getDashboard = async (req, res) => {
       weight: Number(d.weight),
     }));
 
-    // True pending payment = Gross - Advances - Deductions - Payments
     const gross = totalDelivered * rate;
     const pendingPayment = gross - Number(advances) - Number(deductions) - Number(payments);
 
     res.json({
       season: '2026',
       totalDeliveries: totalDelivered,
-      pendingPayment: Math.max(0, pendingPayment), 
+      pendingPayment: Math.max(0, pendingPayment),
       advancesTaken: Number(advances),
       totalPaid: Number(payments),
       recentDeliveries: mappedDeliveries,
@@ -206,9 +205,7 @@ export const updateProfile = async (req, res) => {
   }
 };
 
-// ============================================
 // POST /api/farmer/enable
-// ============================================
 export const enableFarmerProfile = async (req, res) => {
   const { phone, location, coffeeTrees } = req.body;
 
@@ -218,9 +215,7 @@ export const enableFarmerProfile = async (req, res) => {
 
   const numTrees = Number(coffeeTrees);
   if (isNaN(numTrees) || !Number.isInteger(numTrees) || numTrees <= 0) {
-    return res.status(400).json({
-      message: 'Number of coffee trees must be a positive integer.',
-    });
+    return res.status(400).json({ message: 'Number of coffee trees must be a positive integer.' });
   }
 
   const formattedPhone = formatKenyanPhone(phone);
@@ -229,15 +224,9 @@ export const enableFarmerProfile = async (req, res) => {
   }
 
   try {
-    const existing = await pool.query(
-      'SELECT * FROM farmers WHERE user_id = $1',
-      [req.user.id]
-    );
+    const existing = await pool.query('SELECT * FROM farmers WHERE user_id = $1', [req.user.id]);
     if (existing.rows.length > 0) {
-      return res.status(409).json({
-        message: 'You already have a farmer profile.',
-        farmer: existing.rows[0],
-      });
+      return res.status(409).json({ message: 'You already have a farmer profile.', farmer: existing.rows[0] });
     }
 
     const memberNo = `KFCS-${String(100 + req.user.id).padStart(5, '0')}`;
@@ -261,7 +250,7 @@ export const enableFarmerProfile = async (req, res) => {
           req.ip || '127.0.0.1',
         ]
       );
-    } catch (e) { /* non-blocking */ }
+    } catch (e) {}
 
     res.status(201).json({
       success: true,
@@ -274,19 +263,13 @@ export const enableFarmerProfile = async (req, res) => {
   }
 };
 
-// ============================================
 // GET /api/farmer/advances/eligibility
-// ============================================
 export const getAdvanceEligibility = async (req, res) => {
   try {
     const farmer = await getFarmerForUser(req.user.id);
-    if (!farmer) {
-      return res.status(404).json({ message: 'Farmer profile not found.' });
-    }
+    if (!farmer) return res.status(404).json({ message: 'Farmer profile not found.' });
 
-    const settingsRes = await pool.query(
-      'SELECT advance_rate_per_kg FROM settings LIMIT 1'
-    );
+    const settingsRes = await pool.query('SELECT advance_rate_per_kg FROM settings LIMIT 1');
     const rate = Number(settingsRes.rows[0]?.advance_rate_per_kg || 30);
 
     const advanceRes = await pool.query(
@@ -328,9 +311,7 @@ export const getAdvanceEligibility = async (req, res) => {
   }
 };
 
-// ============================================
 // POST /api/farmer/advances/request
-// ============================================
 export const requestAdvance = async (req, res) => {
   const { amount, purpose } = req.body;
 
@@ -342,27 +323,20 @@ export const requestAdvance = async (req, res) => {
   try {
     await client.query('BEGIN');
 
-    const farmerRes = await client.query(
-      'SELECT * FROM farmers WHERE user_id = $1',
-      [req.user.id]
-    );
+    const farmerRes = await client.query('SELECT * FROM farmers WHERE user_id = $1', [req.user.id]);
     if (farmerRes.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ message: 'Farmer profile not found.' });
     }
     const farmer = farmerRes.rows[0];
 
-    const settingsRes = await client.query(
-      'SELECT advance_rate_per_kg FROM settings LIMIT 1'
-    );
+    const settingsRes = await client.query('SELECT advance_rate_per_kg FROM settings LIMIT 1');
     const rate = Number(settingsRes.rows[0]?.advance_rate_per_kg || 30);
 
     const advanceRes = await client.query(
       `SELECT COALESCE(SUM(amount), 0) AS total
        FROM transactions
-       WHERE farmer_id = $1
-         AND type = 'Advance'
-         AND status IN ('Requested','Pending','Completed')`,
+       WHERE farmer_id = $1 AND type = 'Advance' AND status IN ('Requested','Pending','Completed')`,
       [farmer.id]
     );
     const alreadyReserved = Number(advanceRes.rows[0].total);
@@ -377,10 +351,7 @@ export const requestAdvance = async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(400).json({
         message: `Amount exceeds your available balance of KES ${available.toLocaleString()}.`,
-        available,
-        eligible,
-        alreadyReserved,
-        rate,
+        available, eligible, alreadyReserved, rate,
       });
     }
 
@@ -389,11 +360,7 @@ export const requestAdvance = async (req, res) => {
          (farmer_id, type, amount, description, status, requested_by)
        VALUES ($1, 'Advance', $2, $3, 'Requested', 'farmer')
        RETURNING *`,
-      [
-        farmer.id,
-        requestAmount,
-        purpose ? String(purpose).trim() : 'Advance request',
-      ]
+      [farmer.id, requestAmount, purpose ? String(purpose).trim() : 'Advance request']
     );
 
     const tx = txRes.rows[0];
@@ -432,52 +399,36 @@ export const requestAdvance = async (req, res) => {
   }
 };
 
-// ============================================
 // GET /api/farmer/advances
-// ============================================
 export const getMyAdvances = async (req, res) => {
   try {
     const farmer = await getFarmerForUser(req.user.id);
-    if (!farmer) {
-      return res.status(404).json({ message: 'Farmer profile not found.' });
-    }
+    if (!farmer) return res.status(404).json({ message: 'Farmer profile not found.' });
 
     const result = await pool.query(
-      `SELECT id, date, amount, description, status, requested_by,
-              approved_at, rejection_reason
+      `SELECT id, date, amount, description, status, requested_by, approved_at, rejection_reason
        FROM transactions
        WHERE farmer_id = $1 AND type = 'Advance'
        ORDER BY date DESC, id DESC`,
       [farmer.id]
     );
 
-    res.json(
-      result.rows.map((t) => ({
-        id: t.id,
-        date: t.date,
-        amount: Number(t.amount),
-        description: t.description,
-        status: t.status,
-        requestedBy: t.requested_by,
-        approvedAt: t.approved_at,
-        rejectionReason: t.rejection_reason,
-      }))
-    );
+    res.json(result.rows.map((t) => ({
+      id: t.id, date: t.date, amount: Number(t.amount),
+      description: t.description, status: t.status, requestedBy: t.requested_by,
+      approvedAt: t.approved_at, rejectionReason: t.rejection_reason,
+    })));
   } catch (error) {
     console.error('Get my advances error:', error);
     res.status(500).json({ message: 'Server error.' });
   }
 };
 
-// ============================================
 // GET /api/farmer/payment-details
-// ============================================
 export const getPaymentDetails = async (req, res) => {
   try {
     const farmer = await getFarmerForUser(req.user.id);
-    if (!farmer) {
-      return res.status(404).json({ message: 'Farmer profile not found.' });
-    }
+    if (!farmer) return res.status(404).json({ message: 'Farmer profile not found.' });
 
     res.json({
       mpesaNumber: farmer.mpesa_number || '',
@@ -493,40 +444,23 @@ export const getPaymentDetails = async (req, res) => {
   }
 };
 
-// ============================================
 // PUT /api/farmer/payment-details
-// ============================================
 export const updatePaymentDetails = async (req, res) => {
   try {
     const farmer = await getFarmerForUser(req.user.id);
-    if (!farmer) {
-      return res.status(404).json({ message: 'Farmer profile not found.' });
-    }
+    if (!farmer) return res.status(404).json({ message: 'Farmer profile not found.' });
 
-    const {
-      mpesaNumber,
-      bankName,
-      bankAccountNo,
-      bankBranch,
-      preferredPaymentMethod,
-    } = req.body;
+    const { mpesaNumber, bankName, bankAccountNo, bankBranch, preferredPaymentMethod } = req.body;
 
-    if (
-      preferredPaymentMethod &&
-      !['M-Pesa', 'Bank Transfer'].includes(preferredPaymentMethod)
-    ) {
-      return res
-        .status(400)
-        .json({ message: 'Preferred method must be M-Pesa or Bank Transfer.' });
+    if (preferredPaymentMethod && !['M-Pesa', 'Bank Transfer'].includes(preferredPaymentMethod)) {
+      return res.status(400).json({ message: 'Preferred method must be M-Pesa or Bank Transfer.' });
     }
 
     let formattedMpesa = farmer.mpesa_number;
     if (mpesaNumber && mpesaNumber.trim()) {
       formattedMpesa = formatKenyanPhone(mpesaNumber);
       if (!/^(2547|2541)\d{8}$/.test(formattedMpesa)) {
-        return res
-          .status(400)
-          .json({ message: 'M-Pesa number must be a valid 12-digit number starting with 2547 or 2541.' });
+        return res.status(400).json({ message: 'M-Pesa number must be a valid 12-digit number starting with 2547 or 2541.' });
       }
     }
 
@@ -538,16 +472,8 @@ export const updatePaymentDetails = async (req, res) => {
            bank_branch = COALESCE($4, bank_branch),
            preferred_payment_method = COALESCE($5, preferred_payment_method),
            payment_details_verified = FALSE
-       WHERE id = $6
-       RETURNING *`,
-      [
-        formattedMpesa || null,
-        bankName || null,
-        bankAccountNo || null,
-        bankBranch || null,
-        preferredPaymentMethod || null,
-        farmer.id,
-      ]
+       WHERE id = $6 RETURNING *`,
+      [formattedMpesa || null, bankName || null, bankAccountNo || null, bankBranch || null, preferredPaymentMethod || null, farmer.id]
     );
 
     const updated = result.rows[0];
@@ -555,12 +481,7 @@ export const updatePaymentDetails = async (req, res) => {
     await pool.query(
       `INSERT INTO audit_logs (user_name, role, action, details, ip)
        VALUES ($1, $2, 'UPDATE_PAYMENT_DETAILS', $3, $4)`,
-      [
-        req.user.name || req.user.email,
-        req.user.role,
-        `Updated payment details for ${farmer.member_no}`,
-        req.ip || '127.0.0.1',
-      ]
+      [req.user.name || req.user.email, req.user.role, `Updated payment details for ${farmer.member_no}`, req.ip || '127.0.0.1']
     );
 
     res.json({
@@ -571,8 +492,7 @@ export const updatePaymentDetails = async (req, res) => {
         bankName: updated.bank_name || '',
         bankAccountNo: updated.bank_account_no || '',
         bankBranch: updated.bank_branch || '',
-        preferredPaymentMethod:
-          updated.preferred_payment_method || 'M-Pesa',
+        preferredPaymentMethod: updated.preferred_payment_method || 'M-Pesa',
         paymentDetailsVerified: updated.payment_details_verified || false,
       },
     });
@@ -585,7 +505,7 @@ export const updatePaymentDetails = async (req, res) => {
 // POST /api/farmer/inputs/request
 export const requestInput = async (req, res) => {
   const { inputType, quantity, unit, description } = req.body;
-  
+
   if (!inputType || !quantity) return res.status(400).json({ message: 'Input type and quantity required.' });
 
   try {
@@ -593,8 +513,7 @@ export const requestInput = async (req, res) => {
     if (!farmer) return res.status(404).json({ message: 'Farmer profile not found.' });
 
     await pool.query(
-      `INSERT INTO inputs 
-        (farmer_id, input_type, description, quantity, unit, status, requested_by)
+      `INSERT INTO inputs (farmer_id, input_type, description, quantity, unit, status, requested_by)
        VALUES ($1, $2, $3, $4, $5, 'Requested', 'farmer')`,
       [farmer.id, inputType, description || null, quantity, unit || 'unit']
     );
@@ -620,6 +539,19 @@ export const getMyInputs = async (req, res) => {
     );
     res.json(result.rows);
   } catch (error) {
+    res.status(500).json({ message: 'Server error.' });
+  }
+};
+
+// ⭐ NEW: GET /api/farmer/inputs/inventory
+export const getAvailableInputs = async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT id, name, unit, price FROM farm_inputs_inventory WHERE is_active = TRUE ORDER BY name'
+    );
+    res.json(result.rows);
+  } catch (error) {
+    console.error('Get available inputs error:', error);
     res.status(500).json({ message: 'Server error.' });
   }
 };
