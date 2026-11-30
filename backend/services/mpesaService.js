@@ -1,4 +1,3 @@
-
 import axios from 'axios';
 import crypto from 'crypto';
 
@@ -23,27 +22,28 @@ export const getAccessToken = async () => {
   const secret = process.env.MPESA_CONSUMER_SECRET;
 
   if (!key || !secret) {
-    throw new Error('M-Pesa consumer credentials are missing.');
+    throw new Error('M-Pesa consumer credentials (KEY/SECRET) are missing from environment variables.');
   }
 
   const auth = Buffer.from(`${key}:${secret}`).toString('base64');
 
-  const response = await axios.get(
-    `${BASE_URL}/oauth/v1/generate?grant_type=client_credentials`,
-    {
-      headers: {
-        Authorization: `Basic ${auth}`,
-      },
-    }
-  );
+  try {
+    const response = await axios.get(
+      `${BASE_URL}/oauth/v1/generate?grant_type=client_credentials`,
+      {
+        headers: {
+          Authorization: `Basic ${auth}`,
+        },
+      }
+    );
 
-  cachedToken = response.data.access_token;
-
-  tokenExpiry =
-    Date.now() +
-    (Number(response.data.expires_in || 3599) - 60) * 1000;
-
-  return cachedToken;
+    cachedToken = response.data.access_token;
+    tokenExpiry = Date.now() + (Number(response.data.expires_in || 3599) - 60) * 1000;
+    return cachedToken;
+  } catch (error) {
+    console.error('M-Pesa Auth Error:', error.response?.data || error.message);
+    throw new Error('Failed to authenticate with M-Pesa. Check your Consumer Key and Secret.');
+  }
 };
 
 // B2C security credential
@@ -61,20 +61,17 @@ export const generateSecurityCredential = () => {
 const formatPhoneNumber = (phone) => {
   let number = String(phone).replace(/\D/g, '');
 
+  // Handle 07XXXXXXXX or 01XXXXXXXX
   if (number.startsWith('0')) {
     number = '254' + number.slice(1);
   }
-
-  if (number.startsWith('+254')) {
-    number = number.slice(1);
+  // Handle 7XXXXXXXX or 1XXXXXXXX
+  else if (number.length === 9 && (number.startsWith('7') || number.startsWith('1'))) {
+    number = '254' + number;
   }
 
-  if (!number.startsWith('254')) {
-    throw new Error('Invalid Kenyan phone number.');
-  }
-
-  if (number.length !== 12) {
-    throw new Error('Phone number must be 12 digits.');
+  if (!number.startsWith('254') || number.length !== 12) {
+    throw new Error(`Invalid phone number format: ${number}. Must be 12 digits starting with 254.`);
   }
 
   return number;
@@ -92,22 +89,13 @@ export const sendB2CPayment = async ({
 }) => {
   const token = await getAccessToken();
   const securityCredential = generateSecurityCredential();
-
   const msisdn = formatPhoneNumber(phone);
-
   const shortcode = process.env.MPESA_B2C_SHORTCODE;
 
-  if (!shortcode) {
-    throw new Error('MPESA_B2C_SHORTCODE is missing.');
-  }
+  if (!shortcode) throw new Error('MPESA_B2C_SHORTCODE is missing.');
+  if (!process.env.MPESA_INITIATOR_NAME) throw new Error('MPESA_INITIATOR_NAME is missing.');
 
-  if (!process.env.MPESA_INITIATOR_NAME) {
-    throw new Error('MPESA_INITIATOR_NAME is missing.');
-  }
-
-  const conversationId =
-    callbackRef ||
-    `B2C-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const conversationId = callbackRef || `B2C-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
 
   const payload = {
     OriginatorConversationID: conversationId,
@@ -123,21 +111,27 @@ export const sendB2CPayment = async ({
     Occasion: String(occasion || 'Farmer Payout').slice(0, 100),
   };
 
-  const response = await axios.post(
-    `${BASE_URL}/mpesa/b2c/v3/paymentrequest`,
-    payload,
-    {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    }
-  );
+  try {
+    const response = await axios.post(
+      `${BASE_URL}/mpesa/b2c/v3/paymentrequest`,
+      payload,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
 
-  return {
-    ...response.data,
-    reference: conversationId,
-  };
+    return {
+      ...response.data,
+      reference: conversationId,
+    };
+  } catch (error) {
+    const mpesaError = error.response?.data?.errorMessage || error.response?.data?.errorCode || error.message;
+    console.error('M-Pesa B2C Error:', mpesaError);
+    throw new Error(`B2C Failed: ${mpesaError}`);
+  }
 };
 
 // ============================================
@@ -150,35 +144,24 @@ export const initiateStkPush = async ({
   description,
 }) => {
   const token = await getAccessToken();
-
   const msisdn = formatPhoneNumber(phone);
 
   // Sandbox shortcode fallback; production uses Render setting
-  const shortcode =
-    process.env.MPESA_ENV === 'production'
-      ? process.env.MPESA_STK_SHORTCODE
-      : process.env.MPESA_STK_SHORTCODE || '174379';
+  const shortcode = process.env.MPESA_ENV === 'production'
+    ? process.env.MPESA_STK_SHORTCODE
+    : process.env.MPESA_STK_SHORTCODE || '174379';
 
   const passkey = process.env.MPESA_PASSKEY;
 
-  if (!shortcode || !passkey) {
-    throw new Error('STK shortcode or passkey is missing.');
-  }
+  if (!shortcode) throw new Error('MPESA_STK_SHORTCODE is missing.');
+  if (!passkey) throw new Error('MPESA_PASSKEY is missing.');
 
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
 
-  const timestamp =
-    d.getFullYear() +
-    p(d.getMonth() + 1) +
-    p(d.getDate()) +
-    p(d.getHours()) +
-    p(d.getMinutes()) +
-    p(d.getSeconds());
+  const timestamp = d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
 
-  const password = Buffer.from(
-    `${shortcode}${passkey}${timestamp}`
-  ).toString('base64');
+  const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64');
 
   const payload = {
     BusinessShortCode: shortcode,
@@ -194,16 +177,23 @@ export const initiateStkPush = async ({
     TransactionDesc: String(description || 'Farm input').slice(0, 13),
   };
 
-  const response = await axios.post(
-    `${BASE_URL}/mpesa/stkpush/v1/processrequest`,
-    payload,
-    {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    }
-  );
+  try {
+    const response = await axios.post(
+      `${BASE_URL}/mpesa/stkpush/v1/processrequest`,
+      payload,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
 
-  return response.data;
+    return response.data;
+  } catch (error) {
+    // Extract the exact reason Safaricom rejected the request
+    const mpesaError = error.response?.data?.errorMessage || error.response?.data?.errorCode || error.message;
+    console.error('M-Pesa STK Push Error:', mpesaError);
+    throw new Error(`M-Pesa Error: ${mpesaError}`);
+  }
 };
