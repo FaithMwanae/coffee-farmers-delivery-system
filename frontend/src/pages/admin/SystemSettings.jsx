@@ -6,6 +6,12 @@ import { adminApi } from '../../api/adminApi';
 import PageHeader from '../../components/common/PageHeader';
 import { toast } from 'react-toastify';
 
+// Predefined units for the dropdown
+const UNIT_OPTIONS = [
+  '50kg Bag', '25kg Bag', '10kg Bag', '1kg Pack',
+  'Litre', 'Millilitre', 'Piece', 'Unit'
+];
+
 const SystemSettings = () => {
   const [settings, setSettings] = useState(null);
   const [farmInputs, setFarmInputs] = useState([]);
@@ -14,8 +20,13 @@ const SystemSettings = () => {
   const [error, setError] = useState('');
   const [showMaintenanceConfirm, setShowMaintenanceConfirm] = useState(false);
 
-  // New Input State
-  const [newInput, setNewInput] = useState({ name: '', unit: '', price: '', description: '' });
+  // New Input State - Default unit set to '50kg Bag'
+  const [newInput, setNewInput] = useState({ 
+    name: '', 
+    unit: '50kg Bag', 
+    price: '', 
+    description: '' 
+  });
   const [savingInput, setSavingInput] = useState(false);
 
   useEffect(() => {
@@ -87,7 +98,8 @@ const SystemSettings = () => {
         return [...prev, res.input];
       });
 
-      setNewInput({ name: '', unit: '', price: '', description: '' });
+      // Reset form, keep default unit
+      setNewInput({ name: '', unit: '50kg Bag', price: '', description: '' });
     } catch (err) {
       toast.error('Failed to save input');
     } finally {
@@ -139,80 +151,32 @@ const SystemSettings = () => {
               <Card.Body style={{ padding: '20px' }}>
                 <Form.Group className="mb-3">
                   <Form.Label className="small fw-semibold text-secondary">Rate per Kg (KES)</Form.Label>
-                  <Form.Control
-                    type="number"
-                    name="ratePerKg"
-                    value={settings.ratePerKg}
-                    onChange={handleChange}
-                    min="1"
-                    style={{ fontSize: '0.9rem' }}
-                  />
-                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>
-                    Payment per kilogram of coffee cherry delivered
-                  </Form.Text>
+                  <Form.Control type="number" name="ratePerKg" value={settings.ratePerKg} onChange={handleChange} min="1" style={{ fontSize: '0.9rem' }} />
+                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>Payment per kilogram of coffee cherry delivered</Form.Text>
                 </Form.Group>
 
                 <Form.Group className="mb-3">
                   <Form.Label className="small fw-semibold text-secondary">Advance Rate per Kg (KES)</Form.Label>
-                  <Form.Control
-                    type="number"
-                    name="advanceRatePerKg"
-                    value={settings.advanceRatePerKg ?? 30}
-                    onChange={handleChange}
-                    min="0"
-                    style={{ fontSize: '0.9rem' }}
-                  />
-                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>
-                    Maximum advance a farmer can receive per kg delivered
-                  </Form.Text>
+                  <Form.Control type="number" name="advanceRatePerKg" value={settings.advanceRatePerKg ?? 30} onChange={handleChange} min="0" style={{ fontSize: '0.9rem' }} />
+                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>Maximum advance a farmer can receive per kg delivered</Form.Text>
                 </Form.Group>
 
                 <Form.Group className="mb-3">
                   <Form.Label className="small fw-semibold text-secondary">Cooperative Fee (KES/year)</Form.Label>
-                  <Form.Control
-                    type="number"
-                    name="cooperativeFee"
-                    value={settings.cooperativeFee}
-                    onChange={handleChange}
-                    min="0"
-                    style={{ fontSize: '0.9rem' }}
-                  />
-                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>
-                    Annual membership fee deducted from payments
-                  </Form.Text>
+                  <Form.Control type="number" name="cooperativeFee" value={settings.cooperativeFee} onChange={handleChange} min="0" style={{ fontSize: '0.9rem' }} />
+                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>Annual membership fee deducted from payments</Form.Text>
                 </Form.Group>
 
                 <Form.Group className="mb-3">
                   <Form.Label className="small fw-semibold text-secondary">Loan Interest Rate (%)</Form.Label>
-                  <Form.Control
-                    type="number"
-                    name="loanInterestRate"
-                    value={settings.loanInterestRate}
-                    onChange={handleChange}
-                    min="0"
-                    step="0.1"
-                    style={{ fontSize: '0.9rem' }}
-                  />
-                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>
-                    Applied to farmer advances and loans
-                  </Form.Text>
+                  <Form.Control type="number" name="loanInterestRate" value={settings.loanInterestRate} onChange={handleChange} min="0" step="0.1" style={{ fontSize: '0.9rem' }} />
+                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>Applied to farmer advances and loans</Form.Text>
                 </Form.Group>
 
                 <Form.Group className="mb-0">
                   <Form.Label className="small fw-semibold text-secondary">Farm Input Upfront Requirement (%)</Form.Label>
-                  <Form.Control
-                    type="number"
-                    name="inputUpfrontPercentage"
-                    value={settings.inputUpfrontPercentage ?? 25}
-                    onChange={handleChange}
-                    min="0"
-                    max="100"
-                    step="1"
-                    style={{ fontSize: '0.9rem' }}
-                  />
-                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>
-                    Default % farmers must pay in cash for inputs.
-                  </Form.Text>
+                  <Form.Control type="number" name="inputUpfrontPercentage" value={settings.inputUpfrontPercentage ?? 25} onChange={handleChange} min="0" max="100" step="1" style={{ fontSize: '0.9rem' }} />
+                  <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>Default % farmers must pay in cash for inputs.</Form.Text>
                 </Form.Group>
               </Card.Body>
             </Card>
@@ -227,35 +191,17 @@ const SystemSettings = () => {
               <Card.Body style={{ padding: '20px' }}>
                 <Form.Group className="mb-3">
                   <Form.Label className="small fw-semibold text-secondary">Current Season</Form.Label>
-                  <Form.Control
-                    name="currentSeason"
-                    value={settings.currentSeason}
-                    onChange={handleChange}
-                    placeholder="e.g., 2026"
-                    style={{ fontSize: '0.9rem' }}
-                  />
+                  <Form.Control name="currentSeason" value={settings.currentSeason} onChange={handleChange} placeholder="e.g., 2026" style={{ fontSize: '0.9rem' }} />
                 </Form.Group>
 
                 <Form.Group className="mb-3">
                   <Form.Label className="small fw-semibold text-secondary">Season Start Date</Form.Label>
-                  <Form.Control
-                    type="date"
-                    name="seasonStart"
-                    value={settings.seasonStart}
-                    onChange={handleChange}
-                    style={{ fontSize: '0.9rem' }}
-                  />
+                  <Form.Control type="date" name="seasonStart" value={settings.seasonStart} onChange={handleChange} style={{ fontSize: '0.9rem' }} />
                 </Form.Group>
 
                 <Form.Group className="mb-0">
                   <Form.Label className="small fw-semibold text-secondary">Season End Date</Form.Label>
-                  <Form.Control
-                    type="date"
-                    name="seasonEnd"
-                    value={settings.seasonEnd}
-                    onChange={handleChange}
-                    style={{ fontSize: '0.9rem' }}
-                  />
+                  <Form.Control type="date" name="seasonEnd" value={settings.seasonEnd} onChange={handleChange} style={{ fontSize: '0.9rem' }} />
                 </Form.Group>
               </Card.Body>
             </Card>
@@ -268,31 +214,10 @@ const SystemSettings = () => {
                 <span className="fw-semibold" style={{ fontSize: '0.9rem' }}>Notifications</span>
               </Card.Header>
               <Card.Body style={{ padding: '20px' }}>
-                <Form.Check
-                  type="switch"
-                  id="sms-notifications"
-                  name="smsNotifications"
-                  label="Enable SMS Notifications"
-                  checked={settings.smsNotifications}
-                  onChange={handleChange}
-                  className="mb-1"
-                />
-                <Form.Text className="text-muted d-block mb-3" style={{ fontSize: '0.72rem' }}>
-                  Send SMS alerts to farmers.
-                </Form.Text>
-
-                <Form.Check
-                  type="switch"
-                  id="email-notifications"
-                  name="emailNotifications"
-                  label="Enable Email Notifications"
-                  checked={settings.emailNotifications}
-                  onChange={handleChange}
-                  className="mb-1"
-                />
-                <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>
-                  Send email notifications for system events.
-                </Form.Text>
+                <Form.Check type="switch" id="sms-notifications" name="smsNotifications" label="Enable SMS Notifications" checked={settings.smsNotifications} onChange={handleChange} className="mb-1" />
+                <Form.Text className="text-muted d-block mb-3" style={{ fontSize: '0.72rem' }}>Send SMS alerts to farmers.</Form.Text>
+                <Form.Check type="switch" id="email-notifications" name="emailNotifications" label="Enable Email Notifications" checked={settings.emailNotifications} onChange={handleChange} className="mb-1" />
+                <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>Send email notifications for system events.</Form.Text>
               </Card.Body>
             </Card>
           </Col>
@@ -300,46 +225,19 @@ const SystemSettings = () => {
           {/* System Maintenance */}
           <Col lg={6}>
             <Card className="border-0 shadow-sm h-100">
-              <Card.Header
-                className="bg-white border-bottom d-flex justify-content-between align-items-center"
-                style={{ padding: '14px 20px' }}
-              >
+              <Card.Header className="bg-white border-bottom d-flex justify-content-between align-items-center" style={{ padding: '14px 20px' }}>
                 <span className="fw-semibold" style={{ fontSize: '0.9rem' }}>System Maintenance</span>
                 <Badge bg={isMaintenanceActive ? 'danger' : 'success'} className="fw-normal" style={{ fontSize: '0.65rem' }}>
                   {isMaintenanceActive ? 'MAINTENANCE ACTIVE' : 'SYSTEM ONLINE'}
                 </Badge>
               </Card.Header>
               <Card.Body style={{ padding: '20px' }}>
-                <Form.Check
-                  type="switch"
-                  id="maintenance-mode"
-                  name="maintenanceMode"
-                  label={<span className="fw-semibold" style={{ fontSize: '0.875rem' }}>Enable Maintenance Mode</span>}
-                  checked={settings.maintenanceMode}
-                  onChange={handleMaintenanceToggle}
-                  className="mb-3"
-                />
-
-                {isMaintenanceActive && (
-                  <Alert variant="warning" className="py-2 px-3 small mb-3">
-                    <strong>Active:</strong> Only administrators can access the system.
-                  </Alert>
-                )}
-
+                <Form.Check type="switch" id="maintenance-mode" name="maintenanceMode" label={<span className="fw-semibold" style={{ fontSize: '0.875rem' }}>Enable Maintenance Mode</span>} checked={settings.maintenanceMode} onChange={handleMaintenanceToggle} className="mb-3" />
+                {isMaintenanceActive && <Alert variant="warning" className="py-2 px-3 small mb-3"><strong>Active:</strong> Only admins can access the system.</Alert>}
                 <Form.Group className="mb-3">
                   <Form.Label className="small fw-semibold text-secondary">Maintenance Message</Form.Label>
-                  <Form.Control
-                    as="textarea"
-                    rows={3}
-                    name="maintenanceMessage"
-                    value={settings.maintenanceMessage || ''}
-                    onChange={handleChange}
-                    placeholder="Message for users during maintenance"
-                    maxLength={300}
-                    style={{ fontSize: '0.85rem' }}
-                  />
+                  <Form.Control as="textarea" rows={3} name="maintenanceMessage" value={settings.maintenanceMessage || ''} onChange={handleChange} placeholder="Message for users during maintenance" maxLength={300} style={{ fontSize: '0.85rem' }} />
                 </Form.Group>
-
                 <Row className="g-2">
                   <Col md={6}>
                     <Form.Group>
@@ -383,12 +281,21 @@ const SystemSettings = () => {
                   <Form.Control placeholder="e.g. DAP Fertilizer" value={newInput.name} onChange={(e) => setNewInput({ ...newInput, name: e.target.value })} required />
                 </Form.Group>
               </Col>
+
+              {/* ⭐ NEW: Unit Dropdown */}
               <Col md={2}>
                 <Form.Group>
                   <Form.Label className="small fw-semibold text-secondary">Unit</Form.Label>
-                  <Form.Control placeholder="e.g. 50kg Bag" value={newInput.unit} onChange={(e) => setNewInput({ ...newInput, unit: e.target.value })} required />
+                  <Form.Select 
+                    value={newInput.unit} 
+                    onChange={(e) => setNewInput({ ...newInput, unit: e.target.value })} 
+                    required
+                  >
+                    {UNIT_OPTIONS.map(u => <option key={u} value={u}>{u}</option>)}
+                  </Form.Select>
                 </Form.Group>
               </Col>
+
               <Col md={2}>
                 <Form.Group>
                   <Form.Label className="small fw-semibold text-secondary">Price (KES)</Form.Label>
