@@ -815,10 +815,6 @@ export const getInputSettings = async (req, res) => {
 };
 
 // ============================================
-// MISSING INPUT FUNCTIONS ADDED BELOW
-// ============================================
-
-// ============================================
 // GET /api/staff/inputs
 // ============================================
 export const getAllInputs = async (req, res) => {
@@ -831,7 +827,8 @@ export const getAllInputs = async (req, res) => {
         inv.price AS unit_cost
       FROM inputs i
       JOIN farmers f ON f.id = i.farmer_id
-      LEFT JOIN farm_inputs_inventory inv ON inv.name = i.input_type
+      /* Use LOWER and TRIM to guarantee a match regardless of spacing/case */
+      LEFT JOIN farm_inputs_inventory inv ON LOWER(TRIM(inv.name)) = LOWER(TRIM(i.input_type))
       ORDER BY i.date DESC, i.id DESC
     `);
 
@@ -851,7 +848,8 @@ export const getAllInputs = async (req, res) => {
       deductedAmount: Number(r.deducted_amount || 0),
       upfrontPaymentMethod: r.upfront_payment_method,
       upfrontPercentage: r.upfront_percentage,
-      unitCost: Number(r.unit_cost || 0)
+      /* Return null instead of 0 if no price is found so the frontend can handle it */
+      unitCost: r.unit_cost !== null ? Number(r.unit_cost) : null
     }));
 
     res.json(mapped);
