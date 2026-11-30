@@ -56,6 +56,12 @@ export const farmerApi = {
     return data;
   },
 
+  // ⭐ NEW: Fetch available inputs from Admin's inventory
+  getInputInventory: async () => {
+    const { data } = await client.get('/farmer/inputs/inventory');
+    return data;
+  },
+
   // ============================================
   // PAYMENT DETAILS
   // ============================================

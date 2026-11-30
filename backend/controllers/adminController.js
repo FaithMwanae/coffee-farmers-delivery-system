@@ -202,7 +202,7 @@ const mapSettings = (s = {}) => ({
   cooperativeFee: Number(s.cooperative_fee ?? 1200),
   loanInterestRate: Number(s.loan_interest_rate ?? 5),
   inputUpfrontPercentage: Number(s.input_upfront_percentage ?? 25),
-  defaultInputPrice: Number(s.default_input_price ?? 1000), // New
+  defaultInputPrice: Number(s.default_input_price ?? 1000),
   seasonStart: s.season_start
     ? (typeof s.season_start === 'object'
         ? s.season_start.toISOString().split('T')[0]
@@ -251,7 +251,7 @@ export const updateSettings = async (req, res) => {
     cooperativeFee,
     loanInterestRate,
     inputUpfrontPercentage,
-    defaultInputPrice, // New
+    defaultInputPrice,
     seasonStart,
     seasonEnd,
     currentSeason,
@@ -320,7 +320,7 @@ export const updateSettings = async (req, res) => {
           cooperativeFee,
           loanInterestRate,
           inputUpfrontPercentage,
-          defaultInputPrice, // New parameter
+          defaultInputPrice,
           seasonStart || null,
           seasonEnd || null,
           currentSeason,
@@ -502,6 +502,55 @@ export const getAnalytics = async (req, res) => {
     });
   } catch (error) {
     console.error('Analytics error:', error);
+    res.status(500).json({ message: 'Server error.' });
+  }
+};
+
+// ============================================
+// GET /api/admin/farm-inputs
+// ============================================
+export const getFarmInputs = async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM farm_inputs_inventory ORDER BY name ASC');
+    res.json(result.rows);
+  } catch (error) {
+    console.error('Get farm inputs error:', error);
+    res.status(500).json({ message: 'Server error.' });
+  }
+};
+
+// ============================================
+// POST /api/admin/farm-inputs
+// ============================================
+export const createFarmInput = async (req, res) => {
+  const { name, unit, price, description } = req.body;
+  if (!name || !unit || !price) {
+    return res.status(400).json({ message: 'Name, unit, and price are required.' });
+  }
+  try {
+    const result = await pool.query(
+      `INSERT INTO farm_inputs_inventory (name, unit, price, description) 
+       VALUES ($1, $2, $3, $4) 
+       ON CONFLICT (name) DO UPDATE 
+       SET unit = EXCLUDED.unit, price = EXCLUDED.price, description = EXCLUDED.description
+       RETURNING *`,
+      [name, unit, Number(price), description || null]
+    );
+    res.status(201).json({ success: true, input: result.rows[0] });
+  } catch (error) {
+    console.error('Create farm input error:', error);
+    res.status(500).json({ message: 'Server error saving input.' });
+  }
+};
+
+// ============================================
+// DELETE /api/admin/farm-inputs/:id
+// ============================================
+export const deleteFarmInput = async (req, res) => {
+  try {
+    await pool.query('UPDATE farm_inputs_inventory SET is_active = FALSE WHERE id = $1', [req.params.id]);
+    res.json({ success: true, message: 'Input removed from active list.' });
+  } catch (error) {
     res.status(500).json({ message: 'Server error.' });
   }
 };

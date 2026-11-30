@@ -23,7 +23,7 @@ export const adminApi = {
     return data;
   },
 
-  // Analytics ⭐ NEW — Module B
+  // Analytics
   getAnalytics: async () => {
     const { data } = await client.get('/admin/analytics');
     return data;
@@ -61,9 +61,27 @@ export const adminApi = {
     return data.settings;
   },
 
+  // Farm Inputs Inventory (NEW)
+  getFarmInputs: async () => {
+    const { data } = await client.get('/admin/farm-inputs');
+    return data;
+  },
+
+  createFarmInput: async (payload) => {
+    const { data } = await client.post('/admin/farm-inputs', payload);
+    return data;
+  },
+
+  deleteFarmInput: async (id) => {
+    const { data } = await client.delete(`/admin/farm-inputs/${id}`);
+    return data;
+  },
+
   // Audit Logs
   getAuditLogs: async () => {
     const { data } = await client.get('/admin/audit-logs');
     return data;
   },
 };
+
+export default adminApi;
