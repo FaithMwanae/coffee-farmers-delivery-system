@@ -813,3 +813,118 @@ export const getInputSettings = async (req, res) => {
     res.status(500).json({ message: 'Server error.' });
   }
 };
+
+// ============================================
+// MISSING INPUT FUNCTIONS ADDED BELOW
+// ============================================
+
+// ============================================
+// GET /api/staff/inputs
+// ============================================
+export const getAllInputs = async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT 
+        i.*, 
+        f.name AS farmer_name, 
+        f.member_no,
+        inv.price AS unit_cost
+      FROM inputs i
+      JOIN farmers f ON f.id = i.farmer_id
+      LEFT JOIN farm_inputs_inventory inv ON inv.name = i.input_type
+      ORDER BY i.date DESC, i.id DESC
+    `);
+
+    const mapped = result.rows.map((r) => ({
+      id: r.id,
+      farmerId: r.farmer_id,
+      farmerName: r.farmer_name,
+      memberNo: r.member_no,
+      inputType: r.input_type,
+      description: r.description,
+      quantity: r.quantity,
+      unit: r.unit,
+      status: r.status,
+      date: r.date,
+      totalCost: Number(r.total_cost || 0),
+      upfrontAmount: Number(r.upfront_amount || 0),
+      deductedAmount: Number(r.deducted_amount || 0),
+      upfrontPaymentMethod: r.upfront_payment_method,
+      upfrontPercentage: r.upfront_percentage,
+      unitCost: Number(r.unit_cost || 0)
+    }));
+
+    res.json(mapped);
+  } catch (error) {
+    console.error('Get all inputs error:', error);
+    res.status(500).json({ message: 'Server error loading inputs.' });
+  }
+};
+
+// ============================================
+// PUT /api/staff/inputs/:id/status
+// ============================================
+export const updateInputStatus = async (req, res) => {
+  const { id } = req.params;
+  const { status } = req.body;
+  try {
+    await pool.query('UPDATE inputs SET status = $1 WHERE id = $2', [status, id]);
+    res.json({ success: true, message: `Input ${status.toLowerCase()}` });
+  } catch (error) {
+    console.error('Update input status error:', error);
+    res.status(500).json({ message: 'Server error updating status.' });
+  }
+};
+
+// ============================================
+// POST /api/staff/inputs/:id/issue
+// ============================================
+export const issueInput = async (req, res) => {
+  const { id } = req.params;
+  const { unitCost, upfrontPercentage, paymentMethod, reference } = req.body;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const inputRes = await client.query('SELECT * FROM inputs WHERE id = $1', [id]);
+    if (inputRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ message: 'Input request not found.' });
+    }
+    const input = inputRes.rows[0];
+
+    const totalCost = Number(unitCost) * Number(input.quantity);
+    const upfrontAmount = totalCost * (Number(upfrontPercentage) / 100);
+    const deductedAmount = totalCost - upfrontAmount;
+
+    await client.query(
+      `UPDATE inputs 
+       SET status = 'Issued', 
+           total_cost = $1, 
+           upfront_amount = $2, 
+           deducted_amount = $3, 
+           upfront_percentage = $4,
+           upfront_payment_method = $5 
+       WHERE id = $6`,
+      [totalCost, upfrontAmount, deductedAmount, upfrontPercentage, paymentMethod, id]
+    );
+
+    if (upfrontAmount > 0) {
+      await client.query(
+        `INSERT INTO transactions (farmer_id, type, amount, description, status, payment_method, reference)
+         VALUES ($1, 'Payment', $2, $3, 'Completed', $4, $5)`,
+        [input.farmer_id, upfrontAmount, `Upfront for ${input.input_type}`, paymentMethod, reference || null]
+      );
+    }
+
+    await client.query('COMMIT');
+    res.json({ success: true, message: 'Input issued successfully.' });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Issue input error:', error);
+    res.status(500).json({ message: 'Server error issuing input.' });
+  } finally {
+    client.release();
+  }
+};
