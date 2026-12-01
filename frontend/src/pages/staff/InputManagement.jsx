@@ -15,7 +15,7 @@ import autoTable from 'jspdf-autotable';
 const InputManagement = () => {
   const [tab, setTab] = useState('requests'); // 'requests' | 'history'
   const [inputs, setInputs] = useState([]);
-  const [inventory, setInventory] = useState([]); // ⭐ NEW
+  const [inventory, setInventory] = useState([]);
   const [loading, setLoading] = useState(true);
   
   const [defaultPercentage, setDefaultPercentage] = useState(25);
@@ -56,7 +56,7 @@ const InputManagement = () => {
       })
       .catch(console.error);
 
-    // ⭐ NEW: Fetch Admin's Inventory
+    // Fetch Admin's Inventory
     staffApi.getFarmInputs()
       .then(data => setInventory(data))
       .catch(console.error);
@@ -76,15 +76,17 @@ const InputManagement = () => {
   const openIssueModal = (input) => {
     setSelected(input);
     
-    // ⭐ AUTOMATE PRICE: Match the input request name to the inventory item name
-    const matchedItem = inventory.find(i => 
-      i.name.toLowerCase().trim() === input.inputType.toLowerCase().trim()
-    );
+    // ⭐ SMART MATCH: Matches "DAP" to "DAP Fertilizer" and vice versa
+    const reqName = input.inputType.toLowerCase().trim();
+    const matchedItem = inventory.find(i => {
+      const invName = i.name.toLowerCase().trim();
+      return invName.includes(reqName) || reqName.includes(invName);
+    });
     
     if (matchedItem) {
       setUnitCost(String(matchedItem.price));
     } else {
-      setUnitCost(''); // Leave blank if not found in inventory
+      setUnitCost(''); // Leave blank if no match
     }
     
     setPaymentMethod('Cash'); 
@@ -192,7 +194,7 @@ const InputManagement = () => {
       body: tableRows,
       startY: 30,
       styles: { fontSize: 8 },
-      headStyles: { fillColor: [40, 167, 69] } // Green header
+      headStyles: { fillColor: [40, 167, 69] }
     });
 
     doc.save(`Farm_Inputs_History_${new Date().toISOString().slice(0,10)}.pdf`);
@@ -263,7 +265,6 @@ const InputManagement = () => {
             <Nav.Item><Nav.Link active={tab === 'history'} onClick={() => setTab('history')}>Issued History</Nav.Link></Nav.Item>
           </Nav>
 
-          {/* EXPORT BUTTONS - Only show on History Tab */}
           {tab === 'history' && history.length > 0 && (
             <Dropdown align="end">
               <Dropdown.Toggle variant="outline-secondary" size="sm" id="dropdown-export" className="me-3">
@@ -292,7 +293,6 @@ const InputManagement = () => {
         </Card.Body>
       </Card>
 
-      {/* Issue Modal */}
       <Modal show={showModal} onHide={() => setShowModal(false)} centered backdrop="static">
         <Modal.Header closeButton><Modal.Title>Issue Input to Farmer</Modal.Title></Modal.Header>
         <Form onSubmit={handleIssueSubmit}>
