@@ -78,6 +78,12 @@ export const staffApi = {
     return data;
   },
 
+  // ⭐ NEW: Fetch Admin's Inventory for auto-filling prices
+  getFarmInputs: async () => {
+    const { data } = await client.get('/admin/farm-inputs');
+    return data;
+  },
+
   // ============================================
   // TRANSACTIONS
   // ============================================
@@ -143,7 +149,7 @@ export const staffApi = {
   },
 
   // ============================================
-  // ANNOUNCEMENTS (Added for Staff UI)
+  // ANNOUNCEMENTS
   // ============================================
   getAnnouncements: async () => {
     const { data } = await client.get('/announcements');

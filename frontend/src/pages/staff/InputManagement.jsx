@@ -15,6 +15,7 @@ import autoTable from 'jspdf-autotable';
 const InputManagement = () => {
   const [tab, setTab] = useState('requests'); // 'requests' | 'history'
   const [inputs, setInputs] = useState([]);
+  const [inventory, setInventory] = useState([]); // ⭐ NEW
   const [loading, setLoading] = useState(true);
   
   const [defaultPercentage, setDefaultPercentage] = useState(25);
@@ -45,6 +46,8 @@ const InputManagement = () => {
 
   useEffect(() => { 
     loadData(); 
+    
+    // Fetch Input Settings (Upfront %)
     staffApi.getInputSettings()
       .then(data => {
         if (data?.inputUpfrontPercentage !== undefined) {
@@ -52,6 +55,12 @@ const InputManagement = () => {
         }
       })
       .catch(console.error);
+
+    // ⭐ NEW: Fetch Admin's Inventory
+    staffApi.getFarmInputs()
+      .then(data => setInventory(data))
+      .catch(console.error);
+
   }, []);
 
   const handleStatusUpdate = async (id, status) => {
@@ -67,9 +76,16 @@ const InputManagement = () => {
   const openIssueModal = (input) => {
     setSelected(input);
     
-    // AUTOMATE PRICE: Check all possible property names sent from the backend
-    const autoPrice = input.unitCost ?? input.unit_cost ?? input.price ?? '';
-    setUnitCost(autoPrice);
+    // ⭐ AUTOMATE PRICE: Match the input request name to the inventory item name
+    const matchedItem = inventory.find(i => 
+      i.name.toLowerCase().trim() === input.inputType.toLowerCase().trim()
+    );
+    
+    if (matchedItem) {
+      setUnitCost(String(matchedItem.price));
+    } else {
+      setUnitCost(''); // Leave blank if not found in inventory
+    }
     
     setPaymentMethod('Cash'); 
     setReference('');         
@@ -283,7 +299,6 @@ const InputManagement = () => {
           <Modal.Body>
             {selected && (
               <>
-                {/* Adjusted text to read more naturally */}
                 <Alert variant="info" className="small">
                   Issuing <strong>{selected.quantity} {selected.unit}</strong> of <strong>{selected.inputType}</strong> to <strong>{selected.farmerName}</strong>.
                 </Alert>
