@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-// Automatically switch between Sandbox and Production based on your Render env
+// ✅ FIXED: Now it correctly points to Sandbox when MPESA_ENV is 'sandbox'
 const BASE_URL = process.env.MPESA_ENV === 'production' 
   ? 'https://api.safaricom.co.ke' 
   : 'https://sandbox.safaricom.co.ke';
@@ -40,8 +40,8 @@ export const initiateB2C = async ({ phone, amount, remarks, occasion }) => {
       PartyA: shortcode,
       PartyB: cleanPhone,
       Remarks: remarks || 'Payout',
-      QueueTimeOutURL: process.env.MPESA_B2C_TIMEOUT_URL, // Make sure this is in Render
-      ResultURL: process.env.MPESA_B2C_RESULT_URL,       // Make sure this is in Render
+      QueueTimeOutURL: process.env.MPESA_B2C_TIMEOUT_URL,
+      ResultURL: process.env.MPESA_B2C_RESULT_URL,
       Occasion: occasion || 'Payout',
     };
 
@@ -65,8 +65,8 @@ export const initiateStkPush = async ({ phone, amount, accountReference, descrip
   try {
     const accessToken = await getAccessToken();
     const shortcode = process.env.MPESA_STK_SHORTCODE || '174379';
-    const passkey = process.env.MPESA_PASSKEY; // Using your exact Render variable
-    const callbackURL = process.env.MPESA_CALLBACK_URL; // Using your exact Render variable
+    const passkey = process.env.MPESA_PASSKEY;
+    const callbackURL = process.env.MPESA_CALLBACK_URL;
 
     // Generate EAT Timestamp (UTC+3)
     const now = new Date();
