@@ -7,25 +7,21 @@ import DataTable from '../../components/common/DataTable';
 import PageHeader from '../../components/common/PageHeader';
 import { toast } from 'react-toastify';
 
-// Import export libraries
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
 const InputManagement = () => {
-  const [tab, setTab] = useState('requests'); // 'requests' | 'history'
+  const [tab, setTab] = useState('requests'); 
   const [inputs, setInputs] = useState([]);
-  const [inventory, setInventory] = useState([]);
   const [loading, setLoading] = useState(true);
   
   const [defaultPercentage, setDefaultPercentage] = useState(25);
 
-  // Issue Modal
   const [showModal, setShowModal] = useState(false);
   const [selected, setSelected] = useState(null);
   const [unitCost, setUnitCost] = useState('');
   
-  // Payment Method States
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [reference, setReference] = useState('');
   
@@ -47,7 +43,6 @@ const InputManagement = () => {
   useEffect(() => { 
     loadData(); 
     
-    // Fetch Input Settings (Upfront %)
     staffApi.getInputSettings()
       .then(data => {
         if (data?.inputUpfrontPercentage !== undefined) {
@@ -55,12 +50,6 @@ const InputManagement = () => {
         }
       })
       .catch(console.error);
-
-    // Fetch Admin's Inventory
-    staffApi.getFarmInputs()
-      .then(data => setInventory(data))
-      .catch(console.error);
-
   }, []);
 
   const handleStatusUpdate = async (id, status) => {
@@ -76,17 +65,11 @@ const InputManagement = () => {
   const openIssueModal = (input) => {
     setSelected(input);
     
-    // ⭐ SMART MATCH: Matches "DAP" to "DAP Fertilizer" and vice versa
-    const reqName = input.inputType.toLowerCase().trim();
-    const matchedItem = inventory.find(i => {
-      const invName = i.name.toLowerCase().trim();
-      return invName.includes(reqName) || reqName.includes(invName);
-    });
-    
-    if (matchedItem) {
-      setUnitCost(String(matchedItem.price));
+    // ⭐ Simply use the defaultPrice the backend calculated!
+    if (input.defaultPrice) {
+      setUnitCost(String(input.defaultPrice));
     } else {
-      setUnitCost(''); // Leave blank if no match
+      setUnitCost('');
     }
     
     setPaymentMethod('Cash'); 
@@ -142,23 +125,14 @@ const InputManagement = () => {
   const requests = inputs.filter(i => i.status === 'Requested' || i.status === 'Approved');
   const history = inputs.filter(i => i.status === 'Issued' || i.status === 'Rejected');
 
-  // ============================================
-  // Export Functions
-  // ============================================
   const exportToExcel = () => {
     const dataToExport = history.map(h => ({
-      'Date': formatDate(h.date),
-      'Member No': h.memberNo,
-      'Farmer Name': h.farmerName,
-      'Input Type': h.inputType,
-      'Quantity': `${h.quantity} ${h.unit}`,
-      'Total Cost (KES)': h.totalCost,
-      'Paid Upfront (KES)': h.upfrontAmount,
-      'Deducted (KES)': h.deductedAmount,
-      'Payment Method': h.upfrontPaymentMethod || 'N/A',
+      'Date': formatDate(h.date), 'Member No': h.memberNo, 'Farmer Name': h.farmerName,
+      'Input Type': h.inputType, 'Quantity': `${h.quantity} ${h.unit}`,
+      'Total Cost (KES)': h.totalCost, 'Paid Upfront (KES)': h.upfrontAmount,
+      'Deducted (KES)': h.deductedAmount, 'Payment Method': h.upfrontPaymentMethod || 'N/A',
       'Status': h.status
     }));
-
     const ws = XLSX.utils.json_to_sheet(dataToExport);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Issued Inputs');
@@ -168,35 +142,19 @@ const InputManagement = () => {
 
   const exportToPDF = () => {
     const doc = new jsPDF();
-    
     doc.text('Kaliluni Farmers Co-op - Issued Inputs History', 14, 15);
     doc.setFontSize(10);
     doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 22);
-
     const tableColumn = ["Date", "Member No", "Farmer", "Input", "Cost", "Upfront", "Status"];
     const tableRows = [];
-
     history.forEach(h => {
-      const rowData = [
-        formatDate(h.date),
-        h.memberNo,
-        h.farmerName,
+      tableRows.push([
+        formatDate(h.date), h.memberNo, h.farmerName,
         `${h.inputType} (${h.quantity} ${h.unit})`,
-        formatCurrency(h.totalCost),
-        formatCurrency(h.upfrontAmount),
-        h.status
-      ];
-      tableRows.push(rowData);
+        formatCurrency(h.totalCost), formatCurrency(h.upfrontAmount), h.status
+      ]);
     });
-
-    autoTable(doc, {
-      head: [tableColumn],
-      body: tableRows,
-      startY: 30,
-      styles: { fontSize: 8 },
-      headStyles: { fillColor: [40, 167, 69] }
-    });
-
+    autoTable(doc, { head: [tableColumn], body: tableRows, startY: 30, styles: { fontSize: 8 }, headStyles: { fillColor: [40, 167, 69] } });
     doc.save(`Farm_Inputs_History_${new Date().toISOString().slice(0,10)}.pdf`);
     toast.success('PDF downloaded');
   };
@@ -206,10 +164,7 @@ const InputManagement = () => {
     { key: 'memberNo', label: 'Member No.', render: (v) => <code>{v}</code> },
     { key: 'farmerName', label: 'Farmer', render: (v) => <span className="fw-semibold">{v}</span> },
     { key: 'inputType', label: 'Requested Item', render: (v, row) => <div><div className="fw-semibold">{v}</div><small className="text-muted">{row.quantity} {row.unit} {row.description && `- ${row.description}`}</small></div> },
-    { 
-      key: 'status', label: 'Status', 
-      render: (v) => <Badge bg={v === 'Approved' ? 'success' : 'warning'} text={v === 'Requested' ? 'dark' : undefined}>{v}</Badge> 
-    },
+    { key: 'status', label: 'Status', render: (v) => <Badge bg={v === 'Approved' ? 'success' : 'warning'} text={v === 'Requested' ? 'dark' : undefined}>{v}</Badge> },
     {
       key: 'actions', label: 'Actions',
       render: (_, row) => (
@@ -234,14 +189,10 @@ const InputManagement = () => {
     { key: 'farmerName', label: 'Farmer' },
     { key: 'inputType', label: 'Input', render: (v, row) => <div>{v} <small className="text-muted">({row.quantity} {row.unit})</small></div> },
     { key: 'totalCost', label: 'Total Cost', render: (v) => formatCurrency(v) },
-    { 
-      key: 'upfrontAmount', 
-      label: 'Paid Upfront', 
-      render: (v, row) => (
+    { key: 'upfrontAmount', label: 'Paid Upfront', render: (v, row) => (
         <div>
           <span className="text-success fw-bold">{formatCurrency(v)}</span> 
-          <br/>
-          <small className="text-muted">{row.upfrontPercentage}% ({row.upfrontPaymentMethod})</small>
+          <br/><small className="text-muted">{row.upfrontPercentage}% ({row.upfrontPaymentMethod})</small>
         </div>
       ) 
     },
@@ -257,31 +208,22 @@ const InputManagement = () => {
   return (
     <Container fluid className="px-0">
       <PageHeader title="Farm Input Management" subtitle="Approve requests and issue inputs to farmers" />
-
       <Card className="border-0 shadow-sm">
         <Card.Header className="bg-white border-bottom p-0 d-flex justify-content-between align-items-center pr-3">
           <Nav variant="tabs" className="payment-tabs flex-grow-1 border-0">
             <Nav.Item><Nav.Link active={tab === 'requests'} onClick={() => setTab('requests')}>Pending Requests {requests.length > 0 && <Badge bg="danger" className="ms-2">{requests.length}</Badge>}</Nav.Link></Nav.Item>
             <Nav.Item><Nav.Link active={tab === 'history'} onClick={() => setTab('history')}>Issued History</Nav.Link></Nav.Item>
           </Nav>
-
           {tab === 'history' && history.length > 0 && (
             <Dropdown align="end">
-              <Dropdown.Toggle variant="outline-secondary" size="sm" id="dropdown-export" className="me-3">
-                <i className="bi bi-download me-1"></i> Export Data
-              </Dropdown.Toggle>
+              <Dropdown.Toggle variant="outline-secondary" size="sm" id="dropdown-export" className="me-3"><i className="bi bi-download me-1"></i> Export Data</Dropdown.Toggle>
               <Dropdown.Menu>
-                <Dropdown.Item onClick={exportToExcel}>
-                  <i className="bi bi-file-earmark-excel text-success me-2"></i> Download as Excel
-                </Dropdown.Item>
-                <Dropdown.Item onClick={exportToPDF}>
-                  <i className="bi bi-file-earmark-pdf text-danger me-2"></i> Download as PDF
-                </Dropdown.Item>
+                <Dropdown.Item onClick={exportToExcel}><i className="bi bi-file-earmark-excel text-success me-2"></i> Excel</Dropdown.Item>
+                <Dropdown.Item onClick={exportToPDF}><i className="bi bi-file-earmark-pdf text-danger me-2"></i> PDF</Dropdown.Item>
               </Dropdown.Menu>
             </Dropdown>
           )}
         </Card.Header>
-        
         <Card.Body className="p-0">
           {tab === 'requests' ? (
              requests.length === 0 ? <div className="text-center py-5 text-muted">No pending requests.</div> :
@@ -323,32 +265,13 @@ const InputManagement = () => {
                     </Col>
                     <Col md={6}>
                       <Form.Group>
-                        <Form.Label>
-                          Reference {paymentMethod !== 'Cash' ? '*' : '(Optional)'}
-                        </Form.Label>
-                        <Form.Control 
-                          type="text" 
-                          placeholder={
-                            paymentMethod === 'M-Pesa STK' ? 'Click Send Prompt below' : 
-                            paymentMethod === 'M-Pesa Code' ? 'e.g. QK12AB34CD' : 
-                            paymentMethod === 'Bank Transfer' ? 'e.g. TRF-12345' : 
-                            'e.g. Voucher #'
-                          }
-                          value={reference}
-                          onChange={(e) => setReference(e.target.value)}
-                          required={paymentMethod !== 'Cash'}
-                        />
+                        <Form.Label>Reference {paymentMethod !== 'Cash' ? '*' : '(Optional)'}</Form.Label>
+                        <Form.Control type="text" placeholder={paymentMethod === 'M-Pesa STK' ? 'Click Send Prompt below' : paymentMethod === 'M-Pesa Code' ? 'e.g. QK12AB34CD' : paymentMethod === 'Bank Transfer' ? 'e.g. TRF-12345' : 'e.g. Voucher #'} value={reference} onChange={(e) => setReference(e.target.value)} required={paymentMethod !== 'Cash'} />
                       </Form.Group>
                     </Col>
-                    
                     {paymentMethod === 'M-Pesa STK' && (
                       <Col xs={12} className="mt-3">
-                        <Button 
-                          variant="outline-success" 
-                          className="w-100" 
-                          onClick={handleSendStk} 
-                          disabled={sendingStk || !formUpfront}
-                        >
+                        <Button variant="outline-success" className="w-100" onClick={handleSendStk} disabled={sendingStk || !formUpfront}>
                           {sendingStk ? 'Sending Prompt...' : `Send M-Pesa Prompt (KES ${formUpfront.toLocaleString()})`}
                         </Button>
                       </Col>
@@ -357,18 +280,9 @@ const InputManagement = () => {
                 )}
 
                 <div className="border rounded p-3 mt-3 bg-light small">
-                  <div className="d-flex justify-content-between mb-1">
-                    <span>Total Cost:</span> 
-                    <strong>{formatCurrency(formTotal)}</strong>
-                  </div>
-                  <div className="d-flex justify-content-between mb-1 text-success">
-                    <span>Paid Upfront ({defaultPercentage}%):</span> 
-                    <strong>{formatCurrency(formUpfront)}</strong>
-                  </div>
-                  <div className="d-flex justify-content-between border-top pt-1 mt-1 text-danger">
-                    <span>To be Deducted from Payment:</span> 
-                    <strong>{formatCurrency(formDeducted)}</strong>
-                  </div>
+                  <div className="d-flex justify-content-between mb-1"><span>Total Cost:</span> <strong>{formatCurrency(formTotal)}</strong></div>
+                  <div className="d-flex justify-content-between mb-1 text-success"><span>Paid Upfront ({defaultPercentage}%):</span> <strong>{formatCurrency(formUpfront)}</strong></div>
+                  <div className="d-flex justify-content-between border-top pt-1 mt-1 text-danger"><span>To be Deducted:</span> <strong>{formatCurrency(formDeducted)}</strong></div>
                 </div>
               </>
             )}

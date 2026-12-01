@@ -3,21 +3,40 @@ import pool from '../config/pool.js';
 // GET /api/staff/inputs
 export const getAllInputs = async (req, res) => {
   try {
+    // ⭐ Join with inventory to find the price automatically
     const result = await pool.query(
-      `SELECT i.*, f.name AS farmer_name, f.member_no
-       FROM inputs i JOIN farmers f ON f.id = i.farmer_id
+      `SELECT i.*, f.name AS farmer_name, f.member_no,
+              inv.price AS inventory_price
+       FROM inputs i 
+       JOIN farmers f ON f.id = i.farmer_id
+       LEFT JOIN farm_inputs_inventory inv 
+              ON (inv.name ILIKE '%' || i.input_type || '%' OR i.input_type ILIKE '%' || inv.name || '%')
+              AND inv.is_active = TRUE
        ORDER BY i.date DESC, i.id DESC`
     );
+    
     res.json(result.rows.map((r) => ({
-      id: r.id, farmerId: r.farmer_id, farmerName: r.farmer_name, memberNo: r.member_no,
-      inputType: r.input_type, description: r.description, quantity: Number(r.quantity),
-      unit: r.unit, unitCost: Number(r.unit_cost), totalCost: Number(r.total_cost),
-      date: r.date, status: r.status, requestedBy: r.requested_by,
+      id: r.id, 
+      farmerId: r.farmer_id, 
+      farmerName: r.farmer_name, 
+      memberNo: r.member_no,
+      inputType: r.input_type, 
+      description: r.description, 
+      quantity: Number(r.quantity),
+      unit: r.unit, 
+      unitCost: Number(r.unit_cost), 
+      totalCost: Number(r.total_cost),
+      date: r.date, 
+      status: r.status, 
+      requestedBy: r.requested_by,
       upfrontPercentage: Number(r.upfront_percentage || 0),
       upfrontAmount: Number(r.upfront_amount || 0),
       deductedAmount: Number(r.deducted_amount || 0),
-      upfrontPaymentMethod: r.upfront_payment_method, // ⭐ Added
-      upfrontPaymentReference: r.upfront_payment_reference, // ⭐ Added
+      upfrontPaymentMethod: r.upfront_payment_method,
+      upfrontPaymentReference: r.upfront_payment_reference,
+      
+      // ⭐ The matching price from inventory (or null if not found)
+      defaultPrice: r.inventory_price ? Number(r.inventory_price) : null,
     })));
   } catch (error) {
     console.error('Get inputs error:', error);
@@ -60,7 +79,6 @@ export const updateInputStatus = async (req, res) => {
 // POST /api/staff/inputs/:id/issue
 export const issueInput = async (req, res) => {
   const { id } = req.params;
-  // ⭐ NEW: Accept payment details
   const { unitCost, upfrontPercentage, paymentMethod, reference } = req.body;
   
   const cost = Number(unitCost) || 0;
@@ -81,7 +99,7 @@ export const issueInput = async (req, res) => {
     const upfrontAmount = total * (upPercent / 100);
     const deductedAmount = total - upfrontAmount;
 
-    // 1. Mark as Issued and set financials + payment details
+    // 1. Mark as Issued
     await client.query(
       `UPDATE inputs 
        SET status = 'Issued', unit_cost = $1, total_cost = $2, 
@@ -91,7 +109,7 @@ export const issueInput = async (req, res) => {
       [cost, total, upPercent, upfrontAmount, deductedAmount, paymentMethod || 'Cash', reference || null, id]
     );
 
-    // 2. Create Upfront Payment Transaction (if any)
+    // 2. Create Upfront Payment Transaction
     if (upfrontAmount > 0) {
       await client.query(
         `INSERT INTO transactions (farmer_id, type, amount, description, status, input_id, requested_by, payment_method, reference)
@@ -107,7 +125,7 @@ export const issueInput = async (req, res) => {
       );
     }
 
-    // 3. Create Deduction Transaction (if any)
+    // 3. Create Deduction Transaction
     if (deductedAmount > 0) {
       await client.query(
         `INSERT INTO transactions (farmer_id, type, amount, description, status, input_id, requested_by)
@@ -129,6 +147,5 @@ export const issueInput = async (req, res) => {
 
 // POST /api/staff/inputs (Direct Entry)
 export const recordInput = async (req, res) => {
-  // You can keep your existing logic for direct entry here.
-  // If you want direct entry to also collect payment method, add the same fields here.
+  // Existing direct entry logic
 };
