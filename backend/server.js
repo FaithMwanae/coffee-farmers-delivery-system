@@ -15,6 +15,7 @@ import formsRoutes from './routes/formsRoutes.js';
 import verifyRoutes from './routes/verifyRoutes.js';
 import inputRoutes from './routes/inputRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
+import mpesaRoutes from './routes/mpesaRoutes.js'; // ⭐ NEW IMPORT
 
 import { initEmailService, isEmailEnabled } from './config/email.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
@@ -74,6 +75,7 @@ app.get('/', (req, res) => {
       forms: '/api/forms',
       verify: '/api/verify',
       payments: '/api/payments',
+      mpesa: '/api/mpesa', // ⭐ NEW
       uploads: '/api/uploads',
     },
   });
@@ -95,6 +97,7 @@ app.use('/api/staff/inputs', inputRoutes);
 app.use('/api/staff', staffRoutes);
 
 app.use('/api/payments', paymentRoutes);
+app.use('/api/mpesa', mpesaRoutes); // ⭐ NEW ROUTE MOUNT
 
 // ============================================
 // ERROR HANDLING
