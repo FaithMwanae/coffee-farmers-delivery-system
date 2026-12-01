@@ -1,5 +1,6 @@
 import pool from '../config/pool.js';
-import { sendB2CPayment, initiateStkPush } from '../services/mpesaService.js';
+// ⭐ FIXED: Changed sendB2CPayment to initiateB2C to match mpesaService.js
+import { initiateB2C, initiateStkPush } from '../services/mpesaService.js';
 
 // ============================================================
 // GET /api/payments/schedule
@@ -63,7 +64,6 @@ export const getReleasedPayments = async (req, res) => {
   try {
     const year = Number(req.query.season) || new Date().getFullYear();
 
-    // ⭐ Sorting by released_at, falling back to date if released_at is missing
     const result = await pool.query(
       `SELECT
          t.id, t.farmer_id, t.amount, t.date, t.payment_method, t.reference, t.status,
@@ -136,7 +136,8 @@ export const releasePayment = async (req, res) => {
 
     if (method === 'M-Pesa') {
       try {
-        const b2cResponse = await sendB2CPayment({
+        // ⭐ FIXED: Changed sendB2CPayment to initiateB2C
+        const b2cResponse = await initiateB2C({
           phone: phoneToUse,
           amount: Number(amount),
           remarks: `Coffee payment for ${farmer.name}`,
@@ -144,7 +145,7 @@ export const releasePayment = async (req, res) => {
         });
 
         txStatus = 'Pending';
-        mpesaRef = b2cResponse.OriginatorConversationID || b2cResponse.reference;
+        mpesaRef = b2cResponse.OriginatorConversationID || mpesaRef;
       } catch (mpesaError) {
         const errorDetails = mpesaError.response?.data || mpesaError.message;
         console.error('Safaricom B2C Error:', JSON.stringify(errorDetails, null, 2));
@@ -187,15 +188,92 @@ export const bulkReleasePayments = async (req, res) => {
   if (!Array.isArray(farmerIds) || farmerIds.length === 0) return res.status(400).json({ message: 'No farmers selected.' });
   
   const results = { success: [], failed: [] };
-  for (const id of farmerIds) {
-    results.success.push({ farmerId: id, message: 'Processed' });
+
+  // Loop through each farmer and trigger B2C
+  for (const farmerId of farmerIds) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const farmerRes = await client.query('SELECT name, phone, mpesa_number FROM farmers WHERE id = $1', [farmerId]);
+      if (farmerRes.rows.length === 0) {
+        results.failed.push({ farmerId, error: 'Farmer not found' });
+        await client.query('ROLLBACK');
+        continue;
+      }
+      const farmer = farmerRes.rows[0];
+
+      // Get rate and calculate net
+      const settingsRes = await client.query('SELECT rate_per_kg FROM settings LIMIT 1');
+      const rate = Number(settingsRes.rows[0]?.rate_per_kg || 80);
+      
+      const sumsRes = await client.query(
+        `SELECT 
+           (SELECT total_delivered FROM farmers WHERE id = $1) AS total_delivered,
+           COALESCE(SUM(CASE WHEN type = 'Advance' AND status = 'Completed' THEN amount END), 0) AS advances,
+           COALESCE(SUM(CASE WHEN type = 'Deduction' AND status = 'Completed' THEN amount END), 0) AS deductions,
+           COALESCE(SUM(CASE WHEN type = 'Payment' AND status = 'Completed' THEN amount END), 0) AS payments
+         FROM transactions WHERE farmer_id = $1`, 
+        [farmerId]
+      );
+
+      const { total_delivered, advances, deductions, payments } = sumsRes.rows[0];
+      const net = (Number(total_delivered) * rate) - Number(advances) - Number(deductions) - Number(payments);
+
+      if (net <= 0) {
+        results.failed.push({ farmerId, error: 'Net amount is zero or negative' });
+        await client.query('ROLLBACK');
+        continue;
+      }
+
+      let phoneToUse = farmer.mpesa_number || farmer.phone;
+      if (!phoneToUse) {
+        results.failed.push({ farmerId, error: 'No phone number' });
+        await client.query('ROLLBACK');
+        continue;
+      }
+
+      phoneToUse = phoneToUse.replace(/\D/g, '');
+      if (phoneToUse.startsWith('0')) phoneToUse = '254' + phoneToUse.slice(1);
+
+      let txStatus = 'Completed';
+      let mpesaRef = `BULK-${Date.now()}-${farmerId}`;
+
+      if (method === 'M-Pesa') {
+        const b2cResponse = await initiateB2C({
+          phone: phoneToUse,
+          amount: net,
+          remarks: `Bulk Coffee payment for ${farmer.name}`,
+          occasion: 'KFCS Bulk Payout',
+        });
+        txStatus = 'Pending';
+        mpesaRef = b2cResponse.OriginatorConversationID || mpesaRef;
+      }
+
+      await client.query(
+        `INSERT INTO transactions 
+          (farmer_id, type, amount, description, status, reference, payment_method, released_by, released_at)
+         VALUES ($1, 'Payment', $2, $3, $4, $5, $6, $7, NOW())`,
+        [farmerId, net, `Bulk Payout (${method})`, txStatus, mpesaRef, method, req.user.id]
+      );
+
+      await client.query('COMMIT');
+      results.success.push({ farmerId, name: farmer.name, amount: net });
+
+    } catch (err) {
+      await client.query('ROLLBACK');
+      results.failed.push({ farmerId, error: err.response?.data?.errorMessage || 'Failed' });
+    } finally {
+      client.release();
+    }
   }
-  res.json({ success: true, results });
+
+  res.json({ success: true, message: `Processed ${results.success.length} payments`, results });
 };
 
 // ============================================================
 // POST /api/payments/collect/stk
-// Trigger STK push
+// Trigger STK push (Farm Inputs)
 // ============================================================
 export const collectViaStk = async (req, res) => {
   const { farmerId, amount, accountRef, description } = req.body;
@@ -211,10 +289,11 @@ export const collectViaStk = async (req, res) => {
     let phoneToUse = farmer.mpesa_number || farmer.phone;
     if (!phoneToUse) return res.status(400).json({ message: 'No phone number on file.' });
 
+    // ⭐ FIXED: accountRef changed to accountReference to match mpesaService
     const stkResponse = await initiateStkPush({
       phone: phoneToUse,
       amount: Number(amount),
-      accountRef: accountRef || farmer.name,
+      accountReference: accountRef || farmer.name,
       description: description || 'Input Payment'
     });
 
@@ -242,15 +321,22 @@ export const mpesaB2CCallback = async (req, res) => {
     const result = req.body?.Result;
     if (!result) return res.status(400).json({ message: 'Invalid callback body' });
 
-    const { OriginatorConversationID, ResultCode, ResultDesc, TransactionReceipt } = result;
+    const { OriginatorConversationID, ResultCode, ResultDesc } = result;
+    
+    // Safaricom sends the receipt inside ResultParameters
+    let receipt = null;
+    if (result.ResultParameters && result.ResultParameters.ResultParameter) {
+      const receiptParam = result.ResultParameters.ResultParameter.find(p => p.Key === 'TransactionReceipt');
+      if (receiptParam) receipt = receiptParam.Value;
+    }
 
-    console.log(`[B2C Callback] Ref: ${OriginatorConversationID}, Code: ${ResultCode}, Desc: ${ResultDesc}`);
+    console.log(`[B2C Callback] Ref: ${OriginatorConversationID}, Code: ${ResultCode}, Receipt: ${receipt}`);
 
     await pool.query(
       `UPDATE transactions 
        SET status = $1, mpesa_receipt = $2, notes = $3
        WHERE reference = $4`,
-      [ResultCode === 0 ? 'Completed' : 'Failed', TransactionReceipt || null, ResultDesc, OriginatorConversationID]
+      [ResultCode === 0 ? 'Completed' : 'Failed', receipt, ResultDesc, OriginatorConversationID]
     );
 
     res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
@@ -270,6 +356,7 @@ export const mpesaStkCallback = async (req, res) => {
     const get = (name) => items.find((i) => i.Name === name)?.Value;
     const receipt = get('MpesaReceiptNumber');
 
+    // Update Transactions
     await pool.query(
       `UPDATE transactions 
        SET status = $1, mpesa_receipt = $2, notes = $3
@@ -277,8 +364,26 @@ export const mpesaStkCallback = async (req, res) => {
       [ResultCode === 0 ? 'Completed' : 'Failed', receipt || null, ResultDesc, CheckoutRequestID]
     );
 
+    // ⭐ Also update the Inputs table (since STK is used for inputs)
+    if (ResultCode === 0) {
+      await pool.query(
+        `UPDATE inputs 
+         SET status = 'Approved', upfront_payment_status = 'Paid', mpesa_receipt = $1 
+         WHERE mpesa_checkout_id = $2`,
+        [receipt, CheckoutRequestID]
+      );
+    } else {
+      await pool.query(
+        `UPDATE inputs 
+         SET upfront_payment_status = 'Failed' 
+         WHERE mpesa_checkout_id = $1`,
+        [CheckoutRequestID]
+      );
+    }
+
     res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (error) {
+    console.error('STK Callback Error:', error);
     res.status(500).end();
   }
 };
