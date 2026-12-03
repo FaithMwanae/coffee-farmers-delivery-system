@@ -90,16 +90,18 @@ const Reports = () => {
     doc.text(`Total Delivered: ${formatWeight(summary.totalWeight)}`, 14, 70);
     doc.text(`Total Transactions: ${summary.totalTransactions}`, 14, 77);
 
-    if (charts && charts.topFarmers && charts.topFarmers.length > 0) {
+    // ⭐ NEW: Add ALL Farmers to the PDF
+    if (farmerReport && farmerReport.length > 0) {
       doc.setFontSize(12);
       doc.setFont("helvetica", "bold");
-      doc.text("Top 5 Farmers by Volume", 14, 90);
+      doc.text("All Farmers Delivery Summary", 14, 90);
 
-      const tableColumn = ["Rank", "Farmer Name", "Total Weight Delivered"];
-      const tableRows = charts.topFarmers.map((f, index) => [
-        index + 1,
-        f.name,
-        `${f.weight.toLocaleString()} kg`
+      const tableColumn = ["Member No", "Farmer Name", "Total Deliveries", "Total Weight (kg)"];
+      const tableRows = farmerReport.map(f => [
+        f.memberNo,
+        f.farmerName,
+        f.totalDeliveries,
+        f.totalWeight.toLocaleString()
       ]);
 
       doc.autoTable({
@@ -107,7 +109,7 @@ const Reports = () => {
         body: tableRows,
         startY: 95,
         theme: 'grid',
-        styles: { fontSize: 10 },
+        styles: { fontSize: 9 },
         headStyles: { fillColor: [25, 135, 84] },
       });
     }
@@ -120,6 +122,8 @@ const Reports = () => {
     if (!summary) return toast.warning('Data not loaded yet');
 
     const wb = XLSX.utils.book_new();
+
+    // 1. KPI Sheet
     const kpiData = [
       { Metric: "Total Farmers", Value: summary.totalFarmers },
       { Metric: "Total Weight Delivered (kg)", Value: summary.totalWeight },
@@ -129,14 +133,18 @@ const Reports = () => {
     const wsKpi = XLSX.utils.json_to_sheet(kpiData);
     XLSX.utils.book_append_sheet(wb, wsKpi, "Summary KPIs");
 
-    if (charts && charts.topFarmers) {
-      const topData = charts.topFarmers.map((f, i) => ({
-        'Rank': i + 1,
-        'Farmer Name': f.name,
-        'Total Weight (kg)': f.weight
+    // 2. ⭐ NEW: All Farmers Sheet (Replaces Top 5 only)
+    if (farmerReport && farmerReport.length > 0) {
+      const allFarmersData = farmerReport.map(f => ({
+        'Member No': f.memberNo,
+        'Farmer Name': f.farmerName,
+        'Phone': f.phone || '—',
+        'Total Deliveries': f.totalDeliveries,
+        'Total Weight (kg)': f.totalWeight,
+        'Last Delivery': f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : 'N/A'
       }));
-      const wsTop = XLSX.utils.json_to_sheet(topData);
-      XLSX.utils.book_append_sheet(wb, wsTop, "Top 5 Farmers");
+      const wsAll = XLSX.utils.json_to_sheet(allFarmersData);
+      XLSX.utils.book_append_sheet(wb, wsAll, "All Farmers");
     }
 
     XLSX.writeFile(wb, `Overall_Summary_${new Date().toISOString().slice(0,10)}.xlsx`);
@@ -154,7 +162,6 @@ const Reports = () => {
     doc.text('Delivery Report By Farmer', 14, 30);
     doc.setFontSize(10);
     doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
-    // ⭐ Show the filter applied in the PDF
     doc.text(`Filter Applied: ${reportRange.toUpperCase()}`, 14, 44); 
 
     const tableColumn = ["Member No", "Farmer Name", "Phone", "Deliveries", "Total Weight (kg)", "Last Delivery"];
@@ -353,7 +360,6 @@ const Reports = () => {
           <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex flex-wrap gap-3 justify-content-between align-items-center">
             <div className="d-flex align-items-center gap-3">
               <h6 className="mb-0 fw-bold">Delivery Report per Farmer</h6>
-              {/* ⭐ NEW: Filter Dropdown */}
               <Form.Select 
                 value={reportRange} 
                 onChange={(e) => setReportRange(e.target.value)}
