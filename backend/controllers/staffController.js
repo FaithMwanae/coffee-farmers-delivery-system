@@ -1,3 +1,4 @@
+
 import pool from '../config/pool.js';
 
 // ============================================
@@ -46,155 +47,6 @@ export const getDashboard = async (req, res) => {
   } catch (error) {
     console.error('Staff dashboard error:', error);
     res.status(500).json({ message: 'Server error loading dashboard.' });
-  }
-};
-
-// ============================================
-// GET /api/staff/deliveries
-// ============================================
-export const getAllDeliveries = async (req, res) => {
-  try {
-    const result = await pool.query(
-      `SELECT d.*, f.name AS farmer_name, f.member_no
-       FROM deliveries d
-       JOIN farmers f ON f.id = d.farmer_id
-       ORDER BY d.date DESC, d.id DESC`
-    );
-
-    const mapped = result.rows.map((d) => ({
-      id: d.id,
-      farmerId: d.farmer_id,
-      farmerName: d.farmer_name,
-      farmer_name: d.farmer_name,
-      memberNo: d.member_no,
-      member_no: d.member_no,
-      date: d.date,
-      weight: Number(d.weight),
-      receipt: d.receipt_no,
-      receipt_no: d.receipt_no,
-      quality: d.quality,
-      notes: d.notes,
-      status: d.status,
-    }));
-
-    res.json(mapped);
-  } catch (error) {
-    console.error('Get deliveries error:', error);
-    res.status(500).json({ message: 'Server error loading deliveries.' });
-  }
-};
-
-// ============================================
-// POST /api/staff/deliveries (UPDATED WITH BULLETPROOF QUALITY CONTROL)
-// ============================================
-export const recordDelivery = async (req, res) => {
-  const { farmerId, weight, quality, notes } = req.body;
-
-  if (!farmerId || !weight) {
-    return res.status(400).json({ message: 'Farmer ID and weight are required.' });
-  }
-
-  if (Number(weight) <= 0) {
-    return res.status(400).json({ message: 'Weight must be greater than zero.' });
-  }
-
-  // ⭐ BULLETPROOF QUALITY CONTROL
-  const normalizedQuality = (quality || '').toLowerCase().trim();
-  
-  const isRejected = 
-    normalizedQuality.includes('unripe') || 
-    normalizedQuality.includes('overripe') || 
-    normalizedQuality.includes('fermented') || 
-    normalizedQuality.includes('poor');
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    const farmerRes = await client.query(
-      'SELECT * FROM farmers WHERE id = $1',
-      [farmerId]
-    );
-    if (farmerRes.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ message: 'Farmer not found.' });
-    }
-    const farmer = farmerRes.rows[0];
-
-    const lastRes = await client.query(
-      `SELECT receipt_no FROM deliveries WHERE receipt_no IS NOT NULL ORDER BY id DESC LIMIT 1`
-    );
-    let nextNo = 481;
-    if (lastRes.rows.length > 0) {
-      const match = lastRes.rows[0].receipt_no.match(/(\d+)$/);
-      if (match) nextNo = parseInt(match[1]) + 1;
-    }
-    const receiptNo = `KAL-2026-${String(nextNo).padStart(4, '0')}`;
-
-    const deliveryRes = await client.query(
-      `INSERT INTO deliveries (farmer_id, weight, receipt_no, quality, notes, status)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING *`,
-      [farmerId, weight, receiptNo, quality || 'Good', notes || '', isRejected ? 'Rejected' : 'Processed']
-    );
-
-    let cumulative = Number(farmer.total_delivered || 0);
-    if (!isRejected) {
-      const updatedFarmer = await client.query(
-        `UPDATE farmers
-         SET total_delivered = total_delivered + $1
-         WHERE id = $2
-         RETURNING *`,
-        [weight, farmerId]
-      );
-      cumulative = Number(updatedFarmer.rows[0].total_delivered);
-    }
-
-    await client.query(
-      `INSERT INTO audit_logs (user_name, role, action, details, ip)
-       VALUES ($1, $2, 'RECORD_DELIVERY', $3, $4)`,
-      [
-        req.user.name || req.user.email,
-        req.user.role,
-        isRejected 
-          ? `REJECTED ${weight} kg for ${farmer.name} (${receiptNo}) - Reason: ${quality}` 
-          : `Accepted ${weight} kg for ${farmer.name} (${receiptNo})`,
-        req.ip || '127.0.0.1',
-      ]
-    );
-
-    await client.query('COMMIT');
-
-    const savedDelivery = deliveryRes.rows[0];
-
-    res.status(201).json({
-      success: true,
-      isRejected,
-      message: isRejected 
-        ? `Delivery REJECTED for ${farmer.name}. Coffee quality is unacceptable.` 
-        : `Delivery recorded for ${farmer.name}`,
-      delivery: {
-        id: savedDelivery.id,
-        farmerId: savedDelivery.farmer_id,
-        farmerName: farmer.name,
-        memberNo: farmer.member_no,
-        member_no: farmer.member_no,
-        date: savedDelivery.date,
-        weight: Number(savedDelivery.weight),
-        receipt: savedDelivery.receipt_no,
-        receipt_no: savedDelivery.receipt_no,
-        quality: savedDelivery.quality,
-        notes: savedDelivery.notes,
-        status: savedDelivery.status,
-        cumulativeTotal: cumulative,
-      },
-    });
-  } catch (error) {
-    await client.query('ROLLBACK');
-    console.error('Record delivery error:', error);
-    res.status(500).json({ message: 'Server error recording delivery.' });
-  } finally {
-    client.release();
   }
 };
 
@@ -249,14 +101,17 @@ export const getFarmerAdvanceInfo = async (req, res) => {
       'SELECT id, name, member_no, total_delivered FROM farmers WHERE id = $1',
       [farmerId]
     );
+
     if (farmerRes.rows.length === 0) {
       return res.status(404).json({ message: 'Farmer not found.' });
     }
+
     const farmer = farmerRes.rows[0];
 
     const settingsRes = await pool.query(
       'SELECT advance_rate_per_kg FROM settings LIMIT 1'
     );
+
     const rate = Number(settingsRes.rows[0]?.advance_rate_per_kg || 30);
 
     const advanceRes = await pool.query(
@@ -311,13 +166,16 @@ export const registerFarmer = async (req, res) => {
   }
 
   if (password.length < 6) {
-    return res.status(400).json({ message: 'Password must be at least 6 characters.' });
+    return res.status(400).json({
+      message: 'Password must be at least 6 characters.',
+    });
   }
 
   const cleanEmail = email.toLowerCase().trim();
   const cleanName = name.trim();
 
   const client = await pool.connect();
+
   try {
     await client.query('BEGIN');
 
@@ -325,9 +183,12 @@ export const registerFarmer = async (req, res) => {
       'SELECT id FROM users WHERE LOWER(email) = $1',
       [cleanEmail]
     );
+
     if (exists.rows.length > 0) {
       await client.query('ROLLBACK');
-      return res.status(409).json({ message: 'Email already registered.' });
+      return res.status(409).json({
+        message: 'Email already registered.',
+      });
     }
 
     const userRes = await client.query(
@@ -336,9 +197,13 @@ export const registerFarmer = async (req, res) => {
        RETURNING *`,
       [cleanName, cleanEmail, password]
     );
+
     const newUser = userRes.rows[0];
 
-    const countRes = await client.query('SELECT COUNT(*) FROM farmers');
+    const countRes = await client.query(
+      'SELECT COUNT(*) FROM farmers'
+    );
+
     const nextNum = 100 + Number(countRes.rows[0].count) + 1;
     const memberNo = `KFCS-${String(nextNum).padStart(5, '0')}`;
 
@@ -349,6 +214,7 @@ export const registerFarmer = async (req, res) => {
        RETURNING *`,
       [newUser.id, memberNo, cleanName, phone.trim(), location.trim()]
     );
+
     const newFarmer = farmerRes.rows[0];
 
     await client.query(
@@ -391,7 +257,9 @@ export const registerFarmer = async (req, res) => {
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Register farmer error:', error);
-    res.status(500).json({ message: 'Server error registering farmer.' });
+    res.status(500).json({
+      message: 'Server error registering farmer.',
+    });
   } finally {
     client.release();
   }
@@ -409,9 +277,9 @@ export const getAllTransactions = async (req, res) => {
       FROM transactions t
       JOIN farmers f ON f.id = t.farmer_id
     `;
+
     const values = [];
 
-    // Add date filters if provided
     if (startDate && endDate) {
       query += ` WHERE t.date >= $1 AND t.date <= $2`;
       values.push(startDate, endDate);
@@ -443,7 +311,9 @@ export const getAllTransactions = async (req, res) => {
     res.json(mapped);
   } catch (error) {
     console.error('Get transactions error:', error);
-    res.status(500).json({ message: 'Server error loading transactions.' });
+    res.status(500).json({
+      message: 'Server error loading transactions.',
+    });
   }
 };
 
@@ -454,18 +324,25 @@ export const recordTransaction = async (req, res) => {
   const { farmerId, type, amount, description } = req.body;
 
   if (!farmerId || !type || !amount || !description) {
-    return res.status(400).json({ message: 'All fields are required.' });
+    return res.status(400).json({
+      message: 'All fields are required.',
+    });
   }
 
   if (!['Advance', 'Deduction', 'Payment'].includes(type)) {
-    return res.status(400).json({ message: 'Invalid transaction type.' });
+    return res.status(400).json({
+      message: 'Invalid transaction type.',
+    });
   }
 
   if (Number(amount) <= 0) {
-    return res.status(400).json({ message: 'Amount must be greater than zero.' });
+    return res.status(400).json({
+      message: 'Amount must be greater than zero.',
+    });
   }
 
   const client = await pool.connect();
+
   try {
     await client.query('BEGIN');
 
@@ -473,16 +350,21 @@ export const recordTransaction = async (req, res) => {
       'SELECT * FROM farmers WHERE id = $1',
       [farmerId]
     );
+
     if (farmerRes.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ message: 'Farmer not found.' });
+      return res.status(404).json({
+        message: 'Farmer not found.',
+      });
     }
+
     const farmer = farmerRes.rows[0];
 
     if (type === 'Advance') {
       const settingsRes = await client.query(
         'SELECT advance_rate_per_kg FROM settings LIMIT 1'
       );
+
       const rate = Number(settingsRes.rows[0]?.advance_rate_per_kg || 30);
 
       const advRes = await client.query(
@@ -492,13 +374,14 @@ export const recordTransaction = async (req, res) => {
            AND status IN ('Requested','Pending','Completed')`,
         [farmerId]
       );
-      const alreadyAdvanced = Number(advRes.rows[0].total);
 
+      const alreadyAdvanced = Number(advRes.rows[0].total);
       const eligible = Number(farmer.total_delivered) * rate;
       const available = Math.max(0, eligible - alreadyAdvanced);
 
       if (Number(amount) > available) {
         await client.query('ROLLBACK');
+
         return res.status(400).json({
           message: `Advance exceeds eligibility. Available: KES ${available.toLocaleString()} (delivered ${farmer.total_delivered} kg × KES ${rate}/kg − already advanced KES ${alreadyAdvanced.toLocaleString()}).`,
           available,
@@ -518,6 +401,7 @@ export const recordTransaction = async (req, res) => {
        RETURNING *`,
       [farmerId, type, amount, description, initialStatus]
     );
+
     const tx = result.rows[0];
 
     await client.query(
@@ -556,7 +440,9 @@ export const recordTransaction = async (req, res) => {
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Record transaction error:', error);
-    res.status(500).json({ message: 'Server error recording transaction.' });
+    res.status(500).json({
+      message: 'Server error recording transaction.',
+    });
   } finally {
     client.release();
   }
@@ -567,7 +453,10 @@ export const recordTransaction = async (req, res) => {
 // ============================================
 export const getPaymentSchedule = async (req, res) => {
   try {
-    const settingsRes = await pool.query('SELECT rate_per_kg FROM settings LIMIT 1');
+    const settingsRes = await pool.query(
+      'SELECT rate_per_kg FROM settings LIMIT 1'
+    );
+
     const rate = Number(settingsRes.rows[0]?.rate_per_kg || 80);
     const currentYear = new Date().getFullYear();
 
@@ -622,7 +511,9 @@ export const getPaymentSchedule = async (req, res) => {
     res.json(schedule);
   } catch (error) {
     console.error('Payment schedule error:', error);
-    res.status(500).json({ message: 'Server error loading payment schedule.' });
+    res.status(500).json({
+      message: 'Server error loading payment schedule.',
+    });
   }
 };
 
@@ -674,7 +565,9 @@ export const getReleasedPayments = async (req, res) => {
     );
   } catch (error) {
     console.error('Released payments error:', error);
-    res.status(500).json({ message: 'Server error.' });
+    res.status(500).json({
+      message: 'Server error.',
+    });
   }
 };
 
@@ -685,7 +578,9 @@ export const getReportSummary = async (req, res) => {
   try {
     const [farmersRes, deliveriesRes, txRes] = await Promise.all([
       pool.query('SELECT COUNT(*) FROM farmers'),
-      pool.query("SELECT COALESCE(SUM(weight), 0) AS total FROM deliveries WHERE status = 'Processed'"),
+      pool.query(
+        "SELECT COALESCE(SUM(weight), 0) AS total FROM deliveries WHERE status = 'Processed'"
+      ),
       pool.query('SELECT COUNT(*) FROM transactions'),
     ]);
 
@@ -697,12 +592,14 @@ export const getReportSummary = async (req, res) => {
     });
   } catch (error) {
     console.error('Report summary error:', error);
-    res.status(500).json({ message: 'Server error loading report summary.' });
+    res.status(500).json({
+      message: 'Server error loading report summary.',
+    });
   }
 };
 
 // ============================================
-// GET /api/staff/charts (UPDATED WITH RANGE)
+// GET /api/staff/charts
 // ============================================
 export const getChartData = async (req, res) => {
   const { range = 'weekly' } = req.query;
@@ -755,27 +652,33 @@ export const getChartData = async (req, res) => {
     });
   } catch (error) {
     console.error('Staff charts error:', error);
-    res.status(500).json({ message: 'Server error loading chart data.' });
+    res.status(500).json({
+      message: 'Server error loading chart data.',
+    });
   }
 };
 
 // ============================================
-// GET /api/staff/reports/delivery-by-farmer (UPDATED WITH TIME FILTER)
+// GET /api/staff/reports/delivery-by-farmer
 // ============================================
 export const getDeliveryReportByFarmer = async (req, res) => {
   const { range = 'all' } = req.query;
 
   try {
-    // Build the date filter based on the requested range
     let dateFilter = '';
-    if (range === 'daily') dateFilter = `AND d.date >= NOW() - INTERVAL '1 day'`;
-    else if (range === 'weekly') dateFilter = `AND d.date >= NOW() - INTERVAL '7 days'`;
-    else if (range === 'monthly') dateFilter = `AND d.date >= NOW() - INTERVAL '1 month'`;
-    else if (range === 'yearly') dateFilter = `AND d.date >= NOW() - INTERVAL '1 year'`;
-    // 'all' requires no date filter
+
+    if (range === 'daily') {
+      dateFilter = `AND d.date >= NOW() - INTERVAL '1 day'`;
+    } else if (range === 'weekly') {
+      dateFilter = `AND d.date >= NOW() - INTERVAL '7 days'`;
+    } else if (range === 'monthly') {
+      dateFilter = `AND d.date >= NOW() - INTERVAL '1 month'`;
+    } else if (range === 'yearly') {
+      dateFilter = `AND d.date >= NOW() - INTERVAL '1 year'`;
+    }
 
     const result = await pool.query(`
-      SELECT 
+      SELECT
         f.member_no,
         f.name AS farmer_name,
         f.phone,
@@ -788,17 +691,21 @@ export const getDeliveryReportByFarmer = async (req, res) => {
       ORDER BY total_weight DESC
     `);
 
-    res.json(result.rows.map(r => ({
-      memberNo: r.member_no,
-      farmerName: r.farmer_name,
-      phone: r.phone,
-      totalDeliveries: Number(r.total_deliveries),
-      totalWeight: Number(r.total_weight),
-      lastDeliveryDate: r.last_delivery_date,
-    })));
+    res.json(
+      result.rows.map((r) => ({
+        memberNo: r.member_no,
+        farmerName: r.farmer_name,
+        phone: r.phone,
+        totalDeliveries: Number(r.total_deliveries),
+        totalWeight: Number(r.total_weight),
+        lastDeliveryDate: r.last_delivery_date,
+      }))
+    );
   } catch (error) {
     console.error('Delivery report error:', error);
-    res.status(500).json({ message: 'Server error.' });
+    res.status(500).json({
+      message: 'Server error.',
+    });
   }
 };
 
@@ -886,7 +793,9 @@ export const getPaymentsGrouped = async (req, res) => {
     res.json(Object.values(groups));
   } catch (error) {
     console.error('Grouped payments error:', error);
-    res.status(500).json({ message: 'Server error loading grouped payments.' });
+    res.status(500).json({
+      message: 'Server error loading grouped payments.',
+    });
   }
 };
 
@@ -895,14 +804,20 @@ export const getPaymentsGrouped = async (req, res) => {
 // ============================================
 export const getInputSettings = async (req, res) => {
   try {
-    const result = await pool.query('SELECT input_upfront_percentage FROM settings LIMIT 1');
+    const result = await pool.query(
+      'SELECT input_upfront_percentage FROM settings LIMIT 1'
+    );
+
     const row = result.rows[0] || {};
+
     res.json({
       inputUpfrontPercentage: Number(row.input_upfront_percentage ?? 25),
     });
   } catch (error) {
     console.error('Get input settings error:', error);
-    res.status(500).json({ message: 'Server error.' });
+    res.status(500).json({
+      message: 'Server error.',
+    });
   }
 };
 
@@ -912,14 +827,15 @@ export const getInputSettings = async (req, res) => {
 export const getAllInputs = async (req, res) => {
   try {
     const result = await pool.query(`
-      SELECT 
-        i.*, 
-        f.name AS farmer_name, 
+      SELECT
+        i.*,
+        f.name AS farmer_name,
         f.member_no,
         inv.price AS unit_cost
       FROM inputs i
       JOIN farmers f ON f.id = i.farmer_id
-      LEFT JOIN farm_inputs_inventory inv ON LOWER(TRIM(inv.name)) = LOWER(TRIM(i.input_type))
+      LEFT JOIN farm_inputs_inventory inv
+        ON LOWER(TRIM(inv.name)) = LOWER(TRIM(i.input_type))
       ORDER BY i.date DESC, i.id DESC
     `);
 
@@ -939,13 +855,15 @@ export const getAllInputs = async (req, res) => {
       deductedAmount: Number(r.deducted_amount || 0),
       upfrontPaymentMethod: r.upfront_payment_method,
       upfrontPercentage: r.upfront_percentage,
-      unitCost: r.unit_cost !== null ? Number(r.unit_cost) : null
+      unitCost: r.unit_cost !== null ? Number(r.unit_cost) : null,
     }));
 
     res.json(mapped);
   } catch (error) {
     console.error('Get all inputs error:', error);
-    res.status(500).json({ message: 'Server error loading inputs.' });
+    res.status(500).json({
+      message: 'Server error loading inputs.',
+    });
   }
 };
 
@@ -957,10 +875,15 @@ export const getPendingInputsCount = async (req, res) => {
     const result = await pool.query(
       `SELECT COUNT(*) FROM inputs WHERE status = 'Pending'`
     );
-    res.json({ count: Number(result.rows[0].count) });
+
+    res.json({
+      count: Number(result.rows[0].count),
+    });
   } catch (error) {
     console.error('Pending inputs count error:', error);
-    res.status(500).json({ message: 'Server error.' });
+    res.status(500).json({
+      message: 'Server error.',
+    });
   }
 };
 
@@ -972,10 +895,13 @@ export const updateInputStatus = async (req, res) => {
   const { status, upfrontAmount, deductedAmount, upfrontPaymentMethod } = req.body;
 
   if (!['Pending', 'Approved', 'Rejected', 'Issued'].includes(status)) {
-    return res.status(400).json({ message: 'Invalid status value.' });
+    return res.status(400).json({
+      message: 'Invalid status value.',
+    });
   }
 
   const client = await pool.connect();
+
   try {
     await client.query('BEGIN');
 
@@ -983,11 +909,13 @@ export const updateInputStatus = async (req, res) => {
       'SELECT * FROM inputs WHERE id = $1',
       [inputId]
     );
+
     if (inputRes.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ message: 'Input record not found.' });
+      return res.status(404).json({
+        message: 'Input record not found.',
+      });
     }
-    const input = inputRes.rows[0];
 
     await client.query(
       `UPDATE inputs
@@ -996,7 +924,13 @@ export const updateInputStatus = async (req, res) => {
            deducted_amount = $3,
            upfront_payment_method = $4
        WHERE id = $5`,
-      [status, upfrontAmount || 0, deductedAmount || 0, upfrontPaymentMethod || null, inputId]
+      [
+        status,
+        upfrontAmount || 0,
+        deductedAmount || 0,
+        upfrontPaymentMethod || null,
+        inputId,
+      ]
     );
 
     await client.query(
@@ -1011,11 +945,17 @@ export const updateInputStatus = async (req, res) => {
     );
 
     await client.query('COMMIT');
-    res.json({ success: true, message: `Input status updated to ${status}` });
+
+    res.json({
+      success: true,
+      message: `Input status updated to ${status}`,
+    });
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Update input status error:', error);
-    res.status(500).json({ message: 'Server error updating input status.' });
+    res.status(500).json({
+      message: 'Server error updating input status.',
+    });
   } finally {
     client.release();
   }
@@ -1026,17 +966,25 @@ export const updateInputStatus = async (req, res) => {
 // ============================================
 export const issueInput = async (req, res) => {
   const { id } = req.params;
-  const { unitCost, upfrontPercentage, paymentMethod, reference } = req.body;
+  const { unitCost, upfrontPercentage, paymentMethod } = req.body;
 
   const client = await pool.connect();
+
   try {
     await client.query('BEGIN');
 
-    const inputRes = await client.query('SELECT * FROM inputs WHERE id = $1', [id]);
+    const inputRes = await client.query(
+      'SELECT * FROM inputs WHERE id = $1',
+      [id]
+    );
+
     if (inputRes.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ message: 'Input request not found.' });
+      return res.status(404).json({
+        message: 'Input request not found.',
+      });
     }
+
     const input = inputRes.rows[0];
 
     const totalCost = Number(unitCost) * Number(input.quantity);
@@ -1044,23 +992,36 @@ export const issueInput = async (req, res) => {
     const deductedAmount = totalCost - upfrontAmount;
 
     await client.query(
-      `UPDATE inputs 
-       SET status = 'Issued', 
+      `UPDATE inputs
+       SET status = 'Issued',
            total_cost = $1,
            upfront_amount = $2,
            deducted_amount = $3,
            upfront_payment_method = $4,
            upfront_percentage = $5
        WHERE id = $6`,
-      [totalCost, upfrontAmount, deductedAmount, paymentMethod, upfrontPercentage, id]
+      [
+        totalCost,
+        upfrontAmount,
+        deductedAmount,
+        paymentMethod,
+        upfrontPercentage,
+        id,
+      ]
     );
 
     await client.query('COMMIT');
-    res.json({ success: true, message: 'Input issued successfully.' });
+
+    res.json({
+      success: true,
+      message: 'Input issued successfully.',
+    });
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Issue input error:', error);
-    res.status(500).json({ message: 'Server error issuing input.' });
+    res.status(500).json({
+      message: 'Server error issuing input.',
+    });
   } finally {
     client.release();
   }

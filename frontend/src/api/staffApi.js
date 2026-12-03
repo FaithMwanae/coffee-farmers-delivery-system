@@ -1,3 +1,4 @@
+
 import client from './client';
 
 export const staffApi = {
@@ -16,6 +17,7 @@ export const staffApi = {
 
   // ============================================
   // DELIVERIES
+  // Separate backend delivery routes
   // ============================================
   getAllDeliveries: async () => {
     const { data } = await client.get('/staff/deliveries');
@@ -24,7 +26,7 @@ export const staffApi = {
 
   recordDelivery: async (payload) => {
     const { data } = await client.post('/staff/deliveries', payload);
-    return data; 
+    return data;
   },
 
   // ============================================
@@ -34,12 +36,14 @@ export const staffApi = {
     const { data } = await client.get('/staff/farmers');
     return data;
   },
-  
+
   getFarmerAdvanceInfo: async (farmerId) => {
-    const { data } = await client.get(`/staff/farmers/${farmerId}/advance-info`);
+    const { data } = await client.get(
+      `/staff/farmers/${farmerId}/advance-info`
+    );
     return data;
   },
-  
+
   registerFarmer: async (payload) => {
     const { data } = await client.post('/staff/farmers', payload);
     return data.farmer;
@@ -52,7 +56,7 @@ export const staffApi = {
     const { data } = await client.get('/staff/inputs');
     return data;
   },
-  
+
   getPendingInputsCount: async () => {
     const { data } = await client.get('/staff/inputs/count');
     return data;
@@ -64,12 +68,18 @@ export const staffApi = {
   },
 
   updateInputStatus: async (id, status) => {
-    const { data } = await client.put(`/staff/inputs/${id}/status`, { status });
+    const { data } = await client.put(
+      `/staff/inputs/${id}/status`,
+      { status }
+    );
     return data;
   },
 
   issueInput: async (id, payload) => {
-    const { data } = await client.post(`/staff/inputs/${id}/issue`, payload);
+    const { data } = await client.post(
+      `/staff/inputs/${id}/issue`,
+      payload
+    );
     return data;
   },
 
@@ -135,7 +145,7 @@ export const staffApi = {
   },
 
   // ============================================
-  // REPORTS & CHARTS
+  // REPORTS AND CHARTS
   // ============================================
   getReportSummary: async () => {
     const { data } = await client.get('/staff/reports/summary');
@@ -143,15 +153,17 @@ export const staffApi = {
   },
 
   getChartData: async (range = 'weekly') => {
-    const { data } = await client.get('/staff/charts', { params: { range } });
+    const { data } = await client.get('/staff/charts', {
+      params: { range },
+    });
     return data;
   },
 
-  // ⭐ UPDATED: Now accepts range parameter
   getDeliveryReportByFarmer: async (range = 'all') => {
-    const { data } = await client.get('/staff/reports/delivery-by-farmer', {
-      params: { range },
-    });
+    const { data } = await client.get(
+      '/staff/reports/delivery-by-farmer',
+      { params: { range } }
+    );
     return data;
   },
 
