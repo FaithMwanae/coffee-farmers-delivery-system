@@ -1,3 +1,4 @@
+
 import express from 'express';
 import cors from 'cors';
 import morgan from 'morgan';
@@ -15,7 +16,10 @@ import formsRoutes from './routes/formsRoutes.js';
 import verifyRoutes from './routes/verifyRoutes.js';
 import inputRoutes from './routes/inputRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
-import mpesaRoutes from './routes/mpesaRoutes.js'; // ⭐ NEW IMPORT
+import mpesaRoutes from './routes/mpesaRoutes.js';
+
+// SMS notification routes
+import notificationRoutes from './routes/notificationRoutes.js';
 
 import { initEmailService, isEmailEnabled } from './config/email.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
@@ -44,6 +48,7 @@ app.use(
       if (allowedOrigins.includes(origin)) return callback(null, true);
       if (/\.vercel\.app$/.test(origin)) return callback(null, true);
       if (/\.onrender\.com$/.test(origin)) return callback(null, true);
+
       callback(new Error(`CORS blocked: ${origin}`));
     },
     credentials: true,
@@ -54,7 +59,7 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan('dev'));
 
-// Serve uploaded files at /api/uploads (to match the frontend)
+// Serve uploaded files
 app.use('/api/uploads', express.static(path.join(__dirname, 'uploads')));
 
 // ============================================
@@ -75,7 +80,9 @@ app.get('/', (req, res) => {
       forms: '/api/forms',
       verify: '/api/verify',
       payments: '/api/payments',
-      mpesa: '/api/mpesa', // ⭐ NEW
+      mpesa: '/api/mpesa',
+      notifications: '/api/notifications',
+      smsTest: '/api/notifications/test-sms',
       uploads: '/api/uploads',
     },
   });
@@ -86,6 +93,7 @@ app.get('/', (req, res) => {
 // ============================================
 app.use('/api/auth', authRoutes);
 app.use('/api', authRoutes);
+
 app.use('/api/farmer', farmerRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/ceo', ceoRoutes);
@@ -97,7 +105,10 @@ app.use('/api/staff/inputs', inputRoutes);
 app.use('/api/staff', staffRoutes);
 
 app.use('/api/payments', paymentRoutes);
-app.use('/api/mpesa', mpesaRoutes); // ⭐ NEW ROUTE MOUNT
+app.use('/api/mpesa', mpesaRoutes);
+
+// SMS notifications
+app.use('/api/notifications', notificationRoutes);
 
 // ============================================
 // ERROR HANDLING
@@ -119,9 +130,8 @@ const startServer = async () => {
     console.error('');
     console.error('--------------------------------------------------');
     console.error('PRODUCTION RUNNING WITHOUT EMAIL');
-    console.error('   Password reset flows will silently fail.');
-    console.error('   Set RESEND_API_KEY in Render env vars:');
-    console.error('   -> dashboard.render.com -> kaliluni-backend -> Environment');
+    console.error('   Password reset flows may fail.');
+    console.error('   Check your existing email configuration.');
     console.error('--------------------------------------------------');
     console.error('');
   }
@@ -133,6 +143,7 @@ const startServer = async () => {
     console.log('===========================================');
     console.log(` Server running on: http://localhost:${PORT}`);
     console.log(` Environment: ${process.env.NODE_ENV || 'development'}`);
+    console.log(' SMS routes: /api/notifications');
     console.log(` Email service: ${isEmailEnabled() ? 'enabled (Resend)' : 'disabled'}`);
     console.log('===========================================');
     console.log('');

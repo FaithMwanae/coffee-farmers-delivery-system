@@ -4,8 +4,9 @@ import axios from 'axios';
 const normalizePhone = (phone) => {
   let number = String(phone || '').replace(/\D/g, '');
 
-  if (number.startsWith('0')) number = '254' + number.slice(1);
-  if (number.startsWith('7') || number.startsWith('1')) {
+  if (number.startsWith('0')) {
+    number = '254' + number.slice(1);
+  } else if (number.startsWith('7') || number.startsWith('1')) {
     number = '254' + number;
   }
 
@@ -17,23 +18,32 @@ const normalizePhone = (phone) => {
 };
 
 export const sendSMS = async ({ to, message }) => {
-  const username = process.env.AT_USERNAME;
+  const isSandbox = process.env.AT_ENV !== 'production';
+
+  const username = isSandbox ? 'sandbox' : process.env.AT_USERNAME;
   const apiKey = process.env.AT_API_KEY;
 
-  if (!username || !apiKey) {
-    throw new Error('Africa\'s Talking credentials are missing');
+  if (!apiKey || !username) {
+    throw new Error("Africa's Talking credentials missing");
+  }
+
+  const endpoint = isSandbox
+    ? 'https://api.sandbox.africastalking.com/version1/messaging'
+    : 'https://api.africastalking.com/version1/messaging';
+
+  const payload = new URLSearchParams({
+    username,
+    to: normalizePhone(to),
+    message,
+  });
+
+  if (!isSandbox && process.env.AT_SENDER_ID) {
+    payload.append('from', process.env.AT_SENDER_ID);
   }
 
   const response = await axios.post(
-    'https://api.africastalking.com/version1/messaging',
-    new URLSearchParams({
-      username,
-      to: normalizePhone(to),
-      message,
-      ...(process.env.AT_SENDER_ID
-        ? { from: process.env.AT_SENDER_ID }
-        : {}),
-    }).toString(),
+    endpoint,
+    payload.toString(),
     {
       headers: {
         apiKey,
