@@ -79,16 +79,18 @@ const RecordDelivery = () => {
     setSubmitting(true);
     try {
       const payload = { ...form };
+      
+      // Send to backend to log it
       const response = await staffApi.recordDelivery(payload);
 
-      // ⭐ CRITICAL FIX: Check if the frontend knows it's a rejection
-      // We check BOTH the frontend state (isRejected) and the backend response
-      if (response.isRejected || isRejected) {
-        toast.error(response.message || 'Delivery REJECTED. Coffee quality is unacceptable.');
-        setError(`Delivery REJECTED: ${payload.quality} coffee cannot be accepted. It will not be added to the farmer's total.`);
+      // ⭐ CRITICAL FIX: If the frontend knows it's rejected, WE OVERRIDE THE UI
+      if (isRejected) {
+        const rejectMsg = `Delivery REJECTED: ${payload.quality} coffee cannot be accepted.`;
+        toast.error(rejectMsg);
+        setError(rejectMsg);
         setLastReceipt(null); 
       } else {
-        // It was accepted
+        // Only show receipt if it was actually accepted
         const updatedFarmers = await staffApi.getAllFarmers();
         setFarmers(updatedFarmers);
         
@@ -108,7 +110,7 @@ const RecordDelivery = () => {
         toast.success(`Delivery recorded — Receipt ${response.delivery?.receipt}`);
       }
       
-      // Reset form fields
+      // Reset form
       setForm({ farmerId: '', weight: '', quality: 'Good', notes: '' });
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Failed to record delivery');
