@@ -685,19 +685,41 @@ export const getReportSummary = async (req, res) => {
 };
 
 // ============================================
-// GET /api/staff/charts
+// GET /api/staff/charts (UPDATED WITH RANGE)
 // ============================================
 export const getChartData = async (req, res) => {
+  const { range = 'weekly' } = req.query;
+
   try {
-    const weeklyIntake = await pool.query(`
+    let interval = '8 weeks';
+    let dateFormat = 'DD Mon';
+    let groupBy = "DATE_TRUNC('week', date)";
+
+    if (range === 'monthly') {
+      interval = '12 months';
+      dateFormat = 'Mon YYYY';
+      groupBy = "DATE_TRUNC('month', date)";
+    } else if (range === 'yearly') {
+      interval = '5 years';
+      dateFormat = 'YYYY';
+      groupBy = "DATE_TRUNC('year', date)";
+    } else if (range === 'season') {
+      interval = '1 year';
+      dateFormat = 'Mon YYYY';
+      groupBy = "DATE_TRUNC('month', date)";
+    }
+
+    const intakeQuery = `
       SELECT
-        TO_CHAR(DATE_TRUNC('week', date), 'DD Mon') AS week,
+        TO_CHAR(${groupBy}, '${dateFormat}') AS label,
         SUM(weight) AS weight
       FROM deliveries
-      WHERE date >= NOW() - INTERVAL '8 weeks'
-      GROUP BY DATE_TRUNC('week', date)
-      ORDER BY DATE_TRUNC('week', date)
-    `);
+      WHERE date >= NOW() - INTERVAL '${interval}'
+      GROUP BY ${groupBy}
+      ORDER BY ${groupBy}
+    `;
+
+    const weeklyIntake = await pool.query(intakeQuery);
 
     const topFarmers = await pool.query(`
       SELECT name, total_delivered AS weight
@@ -707,10 +729,8 @@ export const getChartData = async (req, res) => {
     `);
 
     res.json({
-      weeklyIntake: weeklyIntake.rows.map((r) => ({
-        week: r.week,
-        weight: Number(r.weight),
-      })),
+      labels: weeklyIntake.rows.map((r) => r.label),
+      values: weeklyIntake.rows.map((r) => Number(r.weight)),
       topFarmers: topFarmers.rows.map((r) => ({
         name: r.name,
         weight: Number(r.weight),
@@ -719,6 +739,39 @@ export const getChartData = async (req, res) => {
   } catch (error) {
     console.error('Staff charts error:', error);
     res.status(500).json({ message: 'Server error loading chart data.' });
+  }
+};
+
+// ============================================
+// GET /api/staff/reports/delivery-by-farmer
+// ============================================
+export const getDeliveryReportByFarmer = async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT 
+        f.member_no,
+        f.name AS farmer_name,
+        f.phone,
+        COUNT(d.id) AS total_deliveries,
+        COALESCE(SUM(d.weight), 0) AS total_weight,
+        MAX(d.date) AS last_delivery_date
+      FROM farmers f
+      LEFT JOIN deliveries d ON d.farmer_id = f.id
+      GROUP BY f.id
+      ORDER BY total_weight DESC
+    `);
+
+    res.json(result.rows.map(r => ({
+      memberNo: r.member_no,
+      farmerName: r.farmer_name,
+      phone: r.phone,
+      totalDeliveries: Number(r.total_deliveries),
+      totalWeight: Number(r.total_weight),
+      lastDeliveryDate: r.last_delivery_date,
+    })));
+  } catch (error) {
+    console.error('Delivery report error:', error);
+    res.status(500).json({ message: 'Server error.' });
   }
 };
 

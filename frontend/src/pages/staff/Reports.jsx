@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Container, Row, Col, Card, Spinner, Alert, Table, Badge } from 'react-bootstrap';
+import { Container, Row, Col, Card, Spinner, Alert, Table, Badge, Nav, Form, Button } from 'react-bootstrap';
 import { staffApi } from '../../api/staffApi';
 import { formatCurrency, formatWeight, formatDate } from '../../utils/formatters';
 import PageHeader from '../../components/common/PageHeader';
@@ -8,40 +8,65 @@ import {
   Chart as ChartJS, CategoryScale, LinearScale, BarElement,
   Title, Tooltip, Legend, ArcElement,
 } from 'chart.js';
+import * as XLSX from 'xlsx';
+import { toast } from 'react-toastify';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend, ArcElement);
 
 const Reports = () => {
   const [summary, setSummary] = useState(null);
   const [charts, setCharts] = useState(null);
-  const [recentTx, setRecentTx] = useState([]);
+  const [farmerReport, setFarmerReport] = useState([]);
+  
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  
+  const [chartRange, setChartRange] = useState('weekly');
+  const [activeTab, setActiveTab] = useState('overview');
+
+  const loadData = async (range = chartRange) => {
+    try {
+      setLoading(true);
+      const [summaryData, chartsData, farmerData] = await Promise.all([
+        staffApi.getReportSummary(),
+        staffApi.getChartData(range),
+        staffApi.getDeliveryReportByFarmer().catch(() => []),
+      ]);
+      setSummary(summaryData);
+      setCharts(chartsData);
+      setFarmerReport(farmerData);
+    } catch (err) {
+      console.error(err);
+      setError('Failed to load report data');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    const loadData = async () => {
-      try {
-        // ⭐ We ONLY call the report endpoints here.
-        const [summaryData, chartsData, txData] = await Promise.all([
-          staffApi.getReportSummary(),
-          staffApi.getChartData(),
-          staffApi.getAllTransactions().catch(() => []), // Safe fallback
-        ]);
-        
-        setSummary(summaryData);
-        setCharts(chartsData);
-        setRecentTx(Array.isArray(txData) ? txData.slice(0, 5) : []);
-      } catch (err) {
-        console.error("Report Load Error:", err);
-        setError('Failed to load report data. Please check backend logs.');
-      } finally {
-        setLoading(false);
-      }
-    };
-    loadData();
-  }, []);
+    loadData(chartRange);
+  }, [chartRange]);
 
-  if (loading) {
+  const exportFarmerReport = () => {
+    if (farmerReport.length === 0) return toast.warning('No data to export');
+
+    const dataToExport = farmerReport.map(f => ({
+      'Member No': f.memberNo,
+      'Farmer Name': f.farmerName,
+      'Phone': f.phone,
+      'Total Deliveries': f.totalDeliveries,
+      'Total Weight (kg)': f.totalWeight,
+      'Last Delivery': f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : 'N/A',
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(dataToExport);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Delivery By Farmer');
+    XLSX.writeFile(wb, `Delivery_Report_${new Date().toISOString().slice(0,10)}.xlsx`);
+    toast.success('Report downloaded');
+  };
+
+  if (loading && !summary) {
     return (
       <div className="d-flex justify-content-center align-items-center" style={{ minHeight: '60vh' }}>
         <div className="text-center">
@@ -56,15 +81,13 @@ const Reports = () => {
 
   // Chart Configuration
   const barData = {
-    labels: charts?.weeklyIntake?.map((d) => d.week) || [],
+    labels: charts?.labels || [],
     datasets: [
       {
         label: 'Weight Delivered (kg)',
-        data: charts?.weeklyIntake?.map((d) => d.weight) || [],
+        data: charts?.values || [],
         backgroundColor: 'rgba(25, 135, 84, 0.8)',
-        hoverBackgroundColor: 'rgba(25, 135, 84, 1)',
         borderRadius: 6,
-        barThickness: 32,
       },
     ],
   };
@@ -72,26 +95,8 @@ const Reports = () => {
   const barOptions = {
     responsive: true,
     maintainAspectRatio: false,
-    plugins: {
-      legend: { display: false },
-      tooltip: {
-        backgroundColor: '#1f2937',
-        padding: 12,
-        titleFont: { size: 13 },
-        bodyFont: { size: 14, weight: 'bold' },
-        callbacks: {
-          label: (context) => ` ${context.parsed.y.toLocaleString()} kg`,
-        },
-      },
-    },
-    scales: {
-      x: { grid: { display: false }, ticks: { color: '#6b7280' } },
-      y: {
-        beginAtZero: true,
-        grid: { color: '#f3f4f6', drawBorder: false },
-        ticks: { color: '#6b7280', callback: (value) => `${value} kg` },
-      },
-    },
+    plugins: { legend: { display: false } },
+    scales: { y: { beginAtZero: true } },
   };
 
   const doughnutData = {
@@ -102,166 +107,137 @@ const Reports = () => {
         backgroundColor: ['#198754', '#0dcaf0', '#ffc107', '#0d6efd', '#dc3545'],
         borderWidth: 2,
         borderColor: '#ffffff',
-        hoverOffset: 8,
       },
     ],
   };
 
-  const doughnutOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    cutout: '70%',
-    plugins: {
-      legend: {
-        position: 'bottom',
-        labels: { usePointStyle: true, boxWidth: 8, padding: 20, font: { size: 12 } },
-      },
-      tooltip: {
-        backgroundColor: '#1f2937',
-        padding: 12,
-        callbacks: {
-          label: (context) => ` ${context.parsed.toLocaleString()} kg`,
-        },
-      },
-    },
-  };
-
   return (
     <Container fluid className="px-0">
-      <PageHeader title="Reports & Analytics" subtitle="Overview of cooperative performance and top contributors" />
+      <PageHeader title="Reports & Analytics" subtitle="Overview of cooperative performance" />
 
-      {/* 1. KPI Cards */}
-      <Row className="g-3 mb-4">
-        <Col xs={12} md={4}>
-          <Card className="border-0 shadow-sm border-start border-4 border-primary h-100">
-            <Card.Body className="d-flex align-items-center">
-              <div className="bg-primary bg-opacity-10 p-3 rounded-circle me-3 text-primary">
-                <i className="bi bi-people-fill fs-4"></i>
-              </div>
-              <div>
-                <div className="text-muted small fw-bold text-uppercase mb-1">Total Farmers</div>
-                <h3 className="mb-0 fw-bold">{summary?.totalFarmers?.toLocaleString() || 0}</h3>
-              </div>
-            </Card.Body>
-          </Card>
-        </Col>
-        <Col xs={12} md={4}>
-          <Card className="border-0 shadow-sm border-start border-4 border-success h-100">
-            <Card.Body className="d-flex align-items-center">
-              <div className="bg-success bg-opacity-10 p-3 rounded-circle me-3 text-success">
-                <i className="bi bi-box-seam fs-4"></i>
-              </div>
-              <div>
-                <div className="text-muted small fw-bold text-uppercase mb-1">Total Delivered</div>
-                <h3 className="mb-0 fw-bold">{formatWeight(summary?.totalWeight || 0)}</h3>
-              </div>
-            </Card.Body>
-          </Card>
-        </Col>
-        <Col xs={12} md={4}>
-          <Card className="border-0 shadow-sm border-start border-4 border-warning h-100">
-            <Card.Body className="d-flex align-items-center">
-              <div className="bg-warning bg-opacity-10 p-3 rounded-circle me-3 text-warning">
-                <i className="bi bi-receipt fs-4"></i>
-              </div>
-              <div>
-                <div className="text-muted small fw-bold text-uppercase mb-1">Total Transactions</div>
-                <h3 className="mb-0 fw-bold">{summary?.totalTransactions?.toLocaleString() || 0}</h3>
-              </div>
-            </Card.Body>
-          </Card>
-        </Col>
-      </Row>
+      {/* TABS */}
+      <Nav variant="tabs" className="mb-4">
+        <Nav.Item>
+          <Nav.Link active={activeTab === 'overview'} onClick={() => setActiveTab('overview')}>
+            <i className="bi bi-bar-chart-fill me-2"></i>Performance Overview
+          </Nav.Link>
+        </Nav.Item>
+        <Nav.Item>
+          <Nav.Link active={activeTab === 'farmers'} onClick={() => setActiveTab('farmers')}>
+            <i className="bi bi-people-fill me-2"></i>Delivery By Farmer
+          </Nav.Link>
+        </Nav.Item>
+      </Nav>
 
-      {/* 2. Charts */}
-      <Row className="g-3 mb-4">
-        <Col lg={7}>
-          <Card className="border-0 shadow-sm h-100">
-            <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center">
-              <h6 className="mb-0 fw-bold"><i className="bi bi-bar-chart-fill me-2 text-success"></i>Weekly Delivery Intake</h6>
-              <Badge bg="light" text="dark" className="fw-normal">Last 8 Weeks</Badge>
-            </Card.Header>
-            <Card.Body>
-              {charts?.weeklyIntake?.length > 0 ? (
-                <div style={{ height: '320px' }}>
-                  <Bar data={barData} options={barOptions} />
-                </div>
-              ) : (
-                <div className="text-center py-5"><p className="text-muted mb-0">No delivery data for the last 8 weeks.</p></div>
-              )}
-            </Card.Body>
-          </Card>
-        </Col>
-        <Col lg={5}>
-          <Card className="border-0 shadow-sm h-100">
-            <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center">
-              <h6 className="mb-0 fw-bold"><i className="bi bi-pie-chart-fill me-2 text-info"></i>Top 5 Farmers</h6>
-              <Badge bg="light" text="dark" className="fw-normal">By Volume</Badge>
-            </Card.Header>
-            <Card.Body className="d-flex justify-content-center align-items-center">
-              {charts?.topFarmers?.length > 0 ? (
-                <div style={{ height: '320px', width: '100%' }}>
-                  <Doughnut data={doughnutData} options={doughnutOptions} />
-                </div>
-              ) : (
-                <div className="text-center py-5"><p className="text-muted mb-0">No farmer data available.</p></div>
-              )}
-            </Card.Body>
-          </Card>
-        </Col>
-      </Row>
+      {/* ==================== OVERVIEW TAB ==================== */}
+      {activeTab === 'overview' && (
+        <>
+          {/* KPI Cards */}
+          <Row className="g-3 mb-4">
+            <Col xs={12} md={4}>
+              <Card className="border-0 shadow-sm border-start border-4 border-primary">
+                <Card.Body>
+                  <div className="text-muted small fw-bold text-uppercase mb-1">Total Farmers</div>
+                  <h3 className="mb-0 fw-bold">{summary?.totalFarmers || 0}</h3>
+                </Card.Body>
+              </Card>
+            </Col>
+            <Col xs={12} md={4}>
+              <Card className="border-0 shadow-sm border-start border-4 border-success">
+                <Card.Body>
+                  <div className="text-muted small fw-bold text-uppercase mb-1">Total Delivered</div>
+                  <h3 className="mb-0 fw-bold">{formatWeight(summary?.totalWeight || 0)}</h3>
+                </Card.Body>
+              </Card>
+            </Col>
+            <Col xs={12} md={4}>
+              <Card className="border-0 shadow-sm border-start border-4 border-warning">
+                <Card.Body>
+                  <div className="text-muted small fw-bold text-uppercase mb-1">Total Transactions</div>
+                  <h3 className="mb-0 fw-bold">{summary?.totalTransactions || 0}</h3>
+                </Card.Body>
+              </Card>
+            </Col>
+          </Row>
 
-      {/* 3. Recent Activity Table */}
-      {recentTx.length > 0 && (
-        <Row className="g-3">
-          <Col lg={12}>
-            <Card className="border-0 shadow-sm">
-              <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center">
-                <h6 className="mb-0 fw-bold"><i className="bi bi-clock-history me-2 text-secondary"></i>Recent Transactions</h6>
-                <Badge bg="light" text="dark" className="fw-normal">Last 5 records</Badge>
-              </Card.Header>
-              <Card.Body className="p-0">
-                <Table hover responsive className="align-middle mb-0 text-nowrap">
-                  <thead className="table-light">
-                    <tr>
-                      <th>Date</th>
-                      <th>Farmer</th>
-                      <th>Type</th>
-                      <th>Description</th>
-                      <th className="text-end">Amount</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recentTx.map((tx) => (
-                      <tr key={tx.id}>
-                        <td className="text-muted small">{formatDate(tx.date)}</td>
-                        <td>
-                          <div className="fw-semibold">{tx.farmerName}</div>
-                          <small className="text-muted">{tx.memberNo}</small>
-                        </td>
-                        <td>
-                          <Badge bg={tx.type === 'Payment' ? 'success' : tx.type === 'Advance' ? 'warning' : 'danger'} text={tx.type === 'Advance' ? 'dark' : undefined}>
-                            {tx.type}
-                          </Badge>
-                        </td>
-                        <td className="text-muted small text-truncate" style={{ maxWidth: '200px' }}>
-                          {tx.description}
-                        </td>
-                        <td className="text-end fw-bold num">{formatCurrency(tx.amount)}</td>
-                        <td>
-                          <Badge bg={tx.status === 'Completed' ? 'success' : tx.status === 'Pending' ? 'warning' : 'secondary'} text={tx.status === 'Pending' ? 'dark' : undefined}>
-                            {tx.status}
-                          </Badge>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </Table>
-              </Card.Body>
-            </Card>
-          </Col>
-        </Row>
+          {/* Charts Section */}
+          <Row className="g-3 mb-4">
+            <Col lg={8}>
+              <Card className="border-0 shadow-sm h-100">
+                <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center">
+                  <h6 className="mb-0 fw-bold">Delivery Intake</h6>
+                  <Form.Select 
+                    value={chartRange} 
+                    onChange={(e) => setChartRange(e.target.value)}
+                    size="sm"
+                    style={{ width: '150px' }}
+                  >
+                    <option value="weekly">Weekly</option>
+                    <option value="monthly">Monthly</option>
+                    <option value="yearly">Yearly</option>
+                    <option value="season">Whole Season</option>
+                  </Form.Select>
+                </Card.Header>
+                <Card.Body>
+                  <div style={{ height: '320px' }}>
+                    <Bar data={barData} options={barOptions} />
+                  </div>
+                </Card.Body>
+              </Card>
+            </Col>
+
+            <Col lg={4}>
+              <Card className="border-0 shadow-sm h-100">
+                <Card.Header className="bg-white border-bottom pt-3 pb-3">
+                  <h6 className="mb-0 fw-bold">Top 5 Farmers</h6>
+                </Card.Header>
+                <Card.Body className="d-flex justify-content-center align-items-center">
+                  <div style={{ height: '320px', width: '100%' }}>
+                    <Doughnut data={doughnutData} options={{ maintainAspectRatio: false, cutout: '70%' }} />
+                  </div>
+                </Card.Body>
+              </Card>
+            </Col>
+          </Row>
+        </>
+      )}
+
+      {/* ==================== FARMER REPORT TAB ==================== */}
+      {activeTab === 'farmers' && (
+        <Card className="border-0 shadow-sm">
+          <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center">
+            <h6 className="mb-0 fw-bold">Delivery Report per Farmer</h6>
+            <Button variant="outline-success" size="sm" onClick={exportFarmerReport}>
+              <i className="bi bi-file-earmark-excel me-1"></i> Export Excel
+            </Button>
+          </Card.Header>
+          <Card.Body className="p-0">
+            <Table hover responsive className="align-middle mb-0">
+              <thead className="table-light">
+                <tr>
+                  <th>Member No</th>
+                  <th>Farmer</th>
+                  <th>Phone</th>
+                  <th className="text-center">Deliveries</th>
+                  <th className="text-end">Total Weight</th>
+                  <th>Last Delivery</th>
+                </tr>
+              </thead>
+              <tbody>
+                {farmerReport.map((f, index) => (
+                  <tr key={index}>
+                    <td><code>{f.memberNo}</code></td>
+                    <td className="fw-semibold">{f.farmerName}</td>
+                    <td>{f.phone || '—'}</td>
+                    <td className="text-center">{f.totalDeliveries}</td>
+                    <td className="text-end fw-bold text-success">{formatWeight(f.totalWeight)}</td>
+                    <td>{f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </Card.Body>
+        </Card>
       )}
     </Container>
   );
