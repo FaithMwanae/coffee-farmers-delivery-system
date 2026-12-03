@@ -995,4 +995,4 @@ export const issueInput = async (req, res) => {
   } finally {
     client.release();
   }
-};
+}
