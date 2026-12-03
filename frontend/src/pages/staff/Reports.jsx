@@ -20,30 +20,38 @@ ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend,
 const Reports = () => {
   const [summary, setSummary] = useState(null);
   const [charts, setCharts] = useState(null);
+  
+  // We will store the RAW deliveries here
+  const [allDeliveries, setAllDeliveries] = useState([]); 
+  // The grouped data for the table
   const [farmerReport, setFarmerReport] = useState([]);
   
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   
-  // Chart Filter (for Overview Tab)
   const [chartRange, setChartRange] = useState('monthly');
-  // Table Filter (for Farmer Tab)
   const [reportRange, setReportRange] = useState('all');
   
   const [activeTab, setActiveTab] = useState('overview');
 
-  // Combined Loader
-  const loadData = async (cRange = chartRange, rRange = reportRange) => {
+  // ============================================
+  // 1. FETCH DATA
+  // ============================================
+  const loadData = async (cRange = chartRange) => {
     try {
       setLoading(true);
-      const [summaryData, chartsData, farmerData] = await Promise.all([
+      
+      // Fetch summary, charts, AND raw deliveries (which we know works)
+      const [summaryData, chartsData, deliveriesData] = await Promise.all([
         staffApi.getReportSummary(),
         staffApi.getChartData(cRange),
-        staffApi.getDeliveryReportByFarmer(rRange).catch(() => []),
+        staffApi.getAllDeliveries().catch(() => []), // Fallback to empty array
       ]);
+      
       setSummary(summaryData);
       setCharts(chartsData);
-      setFarmerReport(farmerData);
+      setAllDeliveries(deliveriesData);
+      
     } catch (err) {
       console.error(err);
       setError('Failed to load report data');
@@ -52,24 +60,81 @@ const Reports = () => {
     }
   };
 
-  // Reload charts when Chart Range changes
   useEffect(() => {
-    loadData(chartRange, reportRange);
+    loadData(chartRange);
   }, [chartRange]);
 
-  // Reload table when Table Range changes
+  // ============================================
+  // 2. PROCESS DATA LOCALLY (Group & Filter)
+  // ============================================
   useEffect(() => {
-    loadData(chartRange, reportRange);
-  }, [reportRange]);
+    if (!allDeliveries || allDeliveries.length === 0) {
+      setFarmerReport([]);
+      return;
+    }
+
+    // Define the cut-off date based on the selected filter
+    const now = new Date();
+    let cutOffDate = new Date(0); // Epoch start for "All Time"
+    
+    if (reportRange === 'daily') {
+      cutOffDate = new Date(now.setHours(0, 0, 0, 0));
+    } else if (reportRange === 'weekly') {
+      cutOffDate = new Date(now.setDate(now.getDate() - 7));
+    } else if (reportRange === 'monthly') {
+      cutOffDate = new Date(now.setMonth(now.getMonth() - 1));
+    } else if (reportRange === 'yearly') {
+      cutOffDate = new Date(now.setFullYear(now.getFullYear() - 1));
+    }
+
+    // Filter deliveries by date and status
+    const filteredDeliveries = allDeliveries.filter(d => {
+      const deliveryDate = new Date(d.date);
+      return deliveryDate >= cutOffDate && d.status === 'Processed';
+    });
+
+    // Group the filtered deliveries by Farmer
+    const grouped = filteredDeliveries.reduce((acc, delivery) => {
+      const key = delivery.farmerId || delivery.farmerName; // Use ID or Name as key
+      
+      if (!acc[key]) {
+        acc[key] = {
+          memberNo: delivery.memberNo || '—',
+          farmerName: delivery.farmerName || 'Unknown',
+          phone: delivery.phone || '—',
+          totalDeliveries: 0,
+          totalWeight: 0,
+          lastDeliveryDate: null
+        };
+      }
+
+      acc[key].totalDeliveries += 1;
+      acc[key].totalWeight += Number(delivery.weight || 0);
+      
+      // Update last delivery date if this delivery is more recent
+      if (!acc[key].lastDeliveryDate || new Date(delivery.date) > new Date(acc[key].lastDeliveryDate)) {
+        acc[key].lastDeliveryDate = delivery.date;
+      }
+
+      return acc;
+    }, {});
+
+    // Convert object back to array and sort by weight
+    const sorted = Object.values(grouped).sort((a, b) => b.totalWeight - a.totalWeight);
+    
+    // Update state
+    setFarmerReport(sorted);
+
+  }, [allDeliveries, reportRange]);
 
 
   // ============================================
-  // EXPORT FUNCTIONS
+  // 3. EXPORT FUNCTIONS
   // ============================================
   
   const exportOverallSummaryPDF = () => {
     if (!summary) return toast.warning('Data not loaded yet');
-    if (!farmerReport || farmerReport.length === 0) return toast.warning('Farmer data is empty');
+    if (!farmerReport || farmerReport.length === 0) return toast.warning('No farmer data available');
 
     const doc = new jsPDF();
     
@@ -91,7 +156,7 @@ const Reports = () => {
     doc.text(`Total Delivered: ${formatWeight(summary.totalWeight)}`, 14, 70);
     doc.text(`Total Transactions: ${summary.totalTransactions}`, 14, 77);
 
-    if (farmerReport && farmerReport.length > 0) {
+    if (farmerReport.length > 0) {
       doc.setFontSize(12);
       doc.setFont("helvetica", "bold");
       doc.text("All Farmers Delivery Summary", 14, 90);
@@ -120,11 +185,10 @@ const Reports = () => {
 
   const exportOverallSummaryExcel = () => {
     if (!summary) return toast.warning('Data not loaded yet');
-    if (!farmerReport || farmerReport.length === 0) return toast.warning('Farmer data is empty');
+    if (!farmerReport || farmerReport.length === 0) return toast.warning('No farmer data available');
 
     const wb = XLSX.utils.book_new();
 
-    // 1. KPI Sheet
     const kpiData = [
       { Metric: "Total Farmers", Value: summary.totalFarmers },
       { Metric: "Total Weight Delivered (kg)", Value: summary.totalWeight },
@@ -134,7 +198,6 @@ const Reports = () => {
     const wsKpi = XLSX.utils.json_to_sheet(kpiData);
     XLSX.utils.book_append_sheet(wb, wsKpi, "Summary KPIs");
 
-    // 2. All Farmers Sheet
     const allFarmersData = farmerReport.map(f => ({
       'Member No (ID)': f.memberNo,
       'Farmer Name': f.farmerName,
@@ -155,7 +218,6 @@ const Reports = () => {
     if (farmerReport.length === 0) return toast.warning('No data to export');
 
     const doc = new jsPDF();
-    
     doc.setFontSize(18);
     doc.text('Kaliluni Factory Co-operative Society', 14, 22);
     doc.setFontSize(12);
@@ -210,7 +272,6 @@ const Reports = () => {
   // ============================================
   // RENDER HELPERS
   // ============================================
-
   if (loading && !summary) {
     return (
       <div className="d-flex justify-content-center align-items-center" style={{ minHeight: '60vh' }}>
