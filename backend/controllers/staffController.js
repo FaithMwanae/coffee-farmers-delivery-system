@@ -9,7 +9,7 @@ export const getDashboard = async (req, res) => {
 
     const todayRes = await pool.query(
       `SELECT COALESCE(SUM(weight), 0) AS total, COUNT(*) AS count
-       FROM deliveries WHERE date = $1`,
+       FROM deliveries WHERE date = $1 AND status = 'Processed'`,
       [today]
     );
 
@@ -85,7 +85,7 @@ export const getAllDeliveries = async (req, res) => {
 };
 
 // ============================================
-// POST /api/staff/deliveries
+// POST /api/staff/deliveries (UPDATED WITH QUALITY CONTROL)
 // ============================================
 export const recordDelivery = async (req, res) => {
   const { farmerId, weight, quality, notes } = req.body;
@@ -97,6 +97,10 @@ export const recordDelivery = async (req, res) => {
   if (Number(weight) <= 0) {
     return res.status(400).json({ message: 'Weight must be greater than zero.' });
   }
+
+  // ⭐ QUALITY CONTROL: Check if the coffee is rejected
+  const rejectedQualities = ['Unripe', 'Overripe', 'Fermented', 'Poor'];
+  const isRejected = rejectedQualities.includes(quality);
 
   const client = await pool.connect();
   try {
@@ -122,28 +126,37 @@ export const recordDelivery = async (req, res) => {
     }
     const receiptNo = `KAL-2026-${String(nextNo).padStart(4, '0')}`;
 
+    // 1. Insert the delivery
     const deliveryRes = await client.query(
       `INSERT INTO deliveries (farmer_id, weight, receipt_no, quality, notes, status)
-       VALUES ($1, $2, $3, $4, $5, 'Processed')
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING *`,
-      [farmerId, weight, receiptNo, quality || 'Good', notes || '']
+      [farmerId, weight, receiptNo, quality || 'Good', notes || '', isRejected ? 'Rejected' : 'Processed']
     );
 
-    const updatedFarmer = await client.query(
-      `UPDATE farmers
-       SET total_delivered = total_delivered + $1
-       WHERE id = $2
-       RETURNING *`,
-      [weight, farmerId]
-    );
+    // 2. Only update farmer's total if the coffee is accepted
+    let cumulative = Number(farmer.total_delivered || 0);
+    if (!isRejected) {
+      const updatedFarmer = await client.query(
+        `UPDATE farmers
+         SET total_delivered = total_delivered + $1
+         WHERE id = $2
+         RETURNING *`,
+        [weight, farmerId]
+      );
+      cumulative = Number(updatedFarmer.rows[0].total_delivered);
+    }
 
+    // 3. Log the action
     await client.query(
       `INSERT INTO audit_logs (user_name, role, action, details, ip)
        VALUES ($1, $2, 'RECORD_DELIVERY', $3, $4)`,
       [
         req.user.name || req.user.email,
         req.user.role,
-        `Recorded ${weight} kg for ${farmer.name} (${receiptNo})`,
+        isRejected 
+          ? `REJECTED ${weight} kg for ${farmer.name} (${receiptNo}) - Reason: ${quality}` 
+          : `Accepted ${weight} kg for ${farmer.name} (${receiptNo})`,
         req.ip || '127.0.0.1',
       ]
     );
@@ -151,11 +164,13 @@ export const recordDelivery = async (req, res) => {
     await client.query('COMMIT');
 
     const savedDelivery = deliveryRes.rows[0];
-    const cumulative = Number(updatedFarmer.rows[0].total_delivered);
 
     res.status(201).json({
       success: true,
-      message: `Delivery recorded for ${farmer.name}`,
+      isRejected,
+      message: isRejected 
+        ? `Delivery REJECTED for ${farmer.name}. Coffee quality is unacceptable.` 
+        : `Delivery recorded for ${farmer.name}`,
       delivery: {
         id: savedDelivery.id,
         farmerId: savedDelivery.farmer_id,
@@ -668,7 +683,7 @@ export const getReportSummary = async (req, res) => {
   try {
     const [farmersRes, deliveriesRes, txRes] = await Promise.all([
       pool.query('SELECT COUNT(*) FROM farmers'),
-      pool.query('SELECT COALESCE(SUM(weight), 0) AS total FROM deliveries'),
+      pool.query("SELECT COALESCE(SUM(weight), 0) AS total FROM deliveries WHERE status = 'Processed'"),
       pool.query('SELECT COUNT(*) FROM transactions'),
     ]);
 
@@ -714,7 +729,7 @@ export const getChartData = async (req, res) => {
         TO_CHAR(${groupBy}, '${dateFormat}') AS label,
         SUM(weight) AS weight
       FROM deliveries
-      WHERE date >= NOW() - INTERVAL '${interval}'
+      WHERE date >= NOW() - INTERVAL '${interval}' AND status = 'Processed'
       GROUP BY ${groupBy}
       ORDER BY ${groupBy}
     `;
@@ -752,9 +767,9 @@ export const getDeliveryReportByFarmer = async (req, res) => {
         f.member_no,
         f.name AS farmer_name,
         f.phone,
-        COUNT(d.id) AS total_deliveries,
-        COALESCE(SUM(d.weight), 0) AS total_weight,
-        MAX(d.date) AS last_delivery_date
+        COUNT(CASE WHEN d.status = 'Processed' THEN 1 END) AS total_deliveries,
+        COALESCE(SUM(CASE WHEN d.status = 'Processed' THEN d.weight ELSE 0 END), 0) AS total_weight,
+        MAX(CASE WHEN d.status = 'Processed' THEN d.date END) AS last_delivery_date
       FROM farmers f
       LEFT JOIN deliveries d ON d.farmer_id = f.id
       GROUP BY f.id
@@ -962,22 +977,14 @@ export const issueInput = async (req, res) => {
     await client.query(
       `UPDATE inputs 
        SET status = 'Issued', 
-           total_cost = $1, 
-           upfront_amount = $2, 
-           deducted_amount = $3, 
-           upfront_percentage = $4,
-           upfront_payment_method = $5 
+           total_cost = $1,
+           upfront_amount = $2,
+           deducted_amount = $3,
+           upfront_payment_method = $4,
+           upfront_percentage = $5
        WHERE id = $6`,
-      [totalCost, upfrontAmount, deductedAmount, upfrontPercentage, paymentMethod, id]
+      [totalCost, upfrontAmount, deductedAmount, paymentMethod, upfrontPercentage, id]
     );
-
-    if (upfrontAmount > 0) {
-      await client.query(
-        `INSERT INTO transactions (farmer_id, type, amount, description, status, payment_method, reference)
-         VALUES ($1, 'Payment', $2, $3, 'Completed', $4, $5)`,
-        [input.farmer_id, upfrontAmount, `Upfront for ${input.input_type}`, paymentMethod, reference || null]
-      );
-    }
 
     await client.query('COMMIT');
     res.json({ success: true, message: 'Input issued successfully.' });
