@@ -69,6 +69,7 @@ const Reports = () => {
   
   const exportOverallSummaryPDF = () => {
     if (!summary) return toast.warning('Data not loaded yet');
+    if (!farmerReport || farmerReport.length === 0) return toast.warning('Farmer data is empty');
 
     const doc = new jsPDF();
     
@@ -90,13 +91,12 @@ const Reports = () => {
     doc.text(`Total Delivered: ${formatWeight(summary.totalWeight)}`, 14, 70);
     doc.text(`Total Transactions: ${summary.totalTransactions}`, 14, 77);
 
-    // ⭐ NEW: Add ALL Farmers to the PDF
     if (farmerReport && farmerReport.length > 0) {
       doc.setFontSize(12);
       doc.setFont("helvetica", "bold");
       doc.text("All Farmers Delivery Summary", 14, 90);
 
-      const tableColumn = ["Member No", "Farmer Name", "Total Deliveries", "Total Weight (kg)"];
+      const tableColumn = ["Member No (ID)", "Farmer Name", "Deliveries", "Total Weight (kg)"];
       const tableRows = farmerReport.map(f => [
         f.memberNo,
         f.farmerName,
@@ -120,6 +120,7 @@ const Reports = () => {
 
   const exportOverallSummaryExcel = () => {
     if (!summary) return toast.warning('Data not loaded yet');
+    if (!farmerReport || farmerReport.length === 0) return toast.warning('Farmer data is empty');
 
     const wb = XLSX.utils.book_new();
 
@@ -133,19 +134,18 @@ const Reports = () => {
     const wsKpi = XLSX.utils.json_to_sheet(kpiData);
     XLSX.utils.book_append_sheet(wb, wsKpi, "Summary KPIs");
 
-    // 2. ⭐ NEW: All Farmers Sheet (Replaces Top 5 only)
-    if (farmerReport && farmerReport.length > 0) {
-      const allFarmersData = farmerReport.map(f => ({
-        'Member No': f.memberNo,
-        'Farmer Name': f.farmerName,
-        'Phone': f.phone || '—',
-        'Total Deliveries': f.totalDeliveries,
-        'Total Weight (kg)': f.totalWeight,
-        'Last Delivery': f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : 'N/A'
-      }));
-      const wsAll = XLSX.utils.json_to_sheet(allFarmersData);
-      XLSX.utils.book_append_sheet(wb, wsAll, "All Farmers");
-    }
+    // 2. All Farmers Sheet
+    const allFarmersData = farmerReport.map(f => ({
+      'Member No (ID)': f.memberNo,
+      'Farmer Name': f.farmerName,
+      'Phone': f.phone || '—',
+      'Total Deliveries': f.totalDeliveries,
+      'Total Weight (kg)': f.totalWeight,
+      'Last Delivery': f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : 'N/A'
+    }));
+    
+    const wsAll = XLSX.utils.json_to_sheet(allFarmersData);
+    XLSX.utils.book_append_sheet(wb, wsAll, "All Farmers");
 
     XLSX.writeFile(wb, `Overall_Summary_${new Date().toISOString().slice(0,10)}.xlsx`);
     toast.success('Overall Excel Downloaded');
