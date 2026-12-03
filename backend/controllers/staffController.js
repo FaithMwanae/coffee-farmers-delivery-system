@@ -85,7 +85,7 @@ export const getAllDeliveries = async (req, res) => {
 };
 
 // ============================================
-// POST /api/staff/deliveries (UPDATED WITH QUALITY CONTROL)
+// POST /api/staff/deliveries (UPDATED WITH BULLETPROOF QUALITY CONTROL)
 // ============================================
 export const recordDelivery = async (req, res) => {
   const { farmerId, weight, quality, notes } = req.body;
@@ -98,9 +98,14 @@ export const recordDelivery = async (req, res) => {
     return res.status(400).json({ message: 'Weight must be greater than zero.' });
   }
 
-  // ⭐ QUALITY CONTROL: Check if the coffee is rejected
-  const rejectedQualities = ['Unripe', 'Overripe', 'Fermented', 'Poor'];
-  const isRejected = rejectedQualities.includes(quality);
+  // ⭐ BULLETPROOF QUALITY CONTROL
+  const normalizedQuality = (quality || '').toLowerCase().trim();
+  
+  const isRejected = 
+    normalizedQuality.includes('unripe') || 
+    normalizedQuality.includes('overripe') || 
+    normalizedQuality.includes('fermented') || 
+    normalizedQuality.includes('poor');
 
   const client = await pool.connect();
   try {
@@ -126,7 +131,6 @@ export const recordDelivery = async (req, res) => {
     }
     const receiptNo = `KAL-2026-${String(nextNo).padStart(4, '0')}`;
 
-    // 1. Insert the delivery
     const deliveryRes = await client.query(
       `INSERT INTO deliveries (farmer_id, weight, receipt_no, quality, notes, status)
        VALUES ($1, $2, $3, $4, $5, $6)
@@ -134,7 +138,6 @@ export const recordDelivery = async (req, res) => {
       [farmerId, weight, receiptNo, quality || 'Good', notes || '', isRejected ? 'Rejected' : 'Processed']
     );
 
-    // 2. Only update farmer's total if the coffee is accepted
     let cumulative = Number(farmer.total_delivered || 0);
     if (!isRejected) {
       const updatedFarmer = await client.query(
@@ -147,7 +150,6 @@ export const recordDelivery = async (req, res) => {
       cumulative = Number(updatedFarmer.rows[0].total_delivered);
     }
 
-    // 3. Log the action
     await client.query(
       `INSERT INTO audit_logs (user_name, role, action, details, ip)
        VALUES ($1, $2, 'RECORD_DELIVERY', $3, $4)`,
@@ -966,13 +968,100 @@ export const getPendingInputsCount = async (req, res) => {
 // PUT /api/staff/inputs/:id/status
 // ============================================
 export const updateInputStatus = async (req, res) => {
-  const { id } = req.params;
-  const { status } = req.body;
+  const inputId = Number(req.params.id);
+  const { status, upfrontAmount, deductedAmount, upfrontPaymentMethod } = req.body;
+
+  if (!['Pending', 'Approved', 'Rejected', 'Issued'].includes(status)) {
+    return res.status(400).json({ message: 'Invalid status value.' });
+  }
+
+  const client = await pool.connect();
   try {
-    await pool.query('UPDATE inputs SET status = $1 WHERE id = $2', [status, id]);
-    res.json({ success: true, message: `Input ${status.toLowerCase()}` });
+    await client.query('BEGIN');
+
+    const inputRes = await client.query(
+      'SELECT * FROM inputs WHERE id = $1',
+      [inputId]
+    );
+    if (inputRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ message: 'Input record not found.' });
+    }
+    const input = inputRes.rows[0];
+
+    await client.query(
+      `UPDATE inputs
+       SET status = $1,
+           upfront_amount = $2,
+           deducted_amount = $3,
+           upfront_payment_method = $4
+       WHERE id = $5`,
+      [status, upfrontAmount || 0, deductedAmount || 0, upfrontPaymentMethod || null, inputId]
+    );
+
+    await client.query(
+      `INSERT INTO audit_logs (user_name, role, action, details, ip)
+       VALUES ($1, $2, 'UPDATE_INPUT_STATUS', $3, $4)`,
+      [
+        req.user.name || req.user.email,
+        req.user.role,
+        `Updated input ID ${inputId} status to ${status}`,
+        req.ip || '127.0.0.1',
+      ]
+    );
+
+    await client.query('COMMIT');
+    res.json({ success: true, message: `Input status updated to ${status}` });
   } catch (error) {
+    await client.query('ROLLBACK');
     console.error('Update input status error:', error);
     res.status(500).json({ message: 'Server error updating input status.' });
+  } finally {
+    client.release();
+  }
+};
+
+// ============================================
+// POST /api/staff/inputs/:id/issue
+// ============================================
+export const issueInput = async (req, res) => {
+  const { id } = req.params;
+  const { unitCost, upfrontPercentage, paymentMethod, reference } = req.body;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const inputRes = await client.query('SELECT * FROM inputs WHERE id = $1', [id]);
+    if (inputRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ message: 'Input request not found.' });
+    }
+    const input = inputRes.rows[0];
+
+    const totalCost = Number(unitCost) * Number(input.quantity);
+    const upfrontAmount = totalCost * (Number(upfrontPercentage) / 100);
+    const deductedAmount = totalCost - upfrontAmount;
+
+    await client.query(
+      `UPDATE inputs 
+       SET status = 'Issued', 
+           total_cost = $1,
+           upfront_amount = $2,
+           deducted_amount = $3,
+           upfront_payment_method = $4,
+           upfront_percentage = $5
+       WHERE id = $6`,
+      [totalCost, upfrontAmount, deductedAmount, paymentMethod, upfrontPercentage, id]
+    );
+
+    await client.query('COMMIT');
+    res.json({ success: true, message: 'Input issued successfully.' });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Issue input error:', error);
+    res.status(500).json({ message: 'Server error issuing input.' });
+  } finally {
+    client.release();
   }
 };
