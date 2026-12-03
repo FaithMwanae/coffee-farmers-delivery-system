@@ -7,7 +7,6 @@ import ReceiptCard from '../../components/common/ReceiptCard';
 import { toast } from 'react-toastify';
 import { formatWeight } from '../../utils/formatters';
 
-// 1. Define the exact quality options
 const QUALITY_OPTIONS = [
   { value: 'Good', label: 'Good (Ripe Cherries)' },
   { value: 'Fair', label: 'Fair (Minor Defects)' },
@@ -17,7 +16,6 @@ const QUALITY_OPTIONS = [
   { value: 'Poor', label: '❌ Reject: Poor Quality' },
 ];
 
-// 2. Define which values trigger a rejection
 const REJECTED_QUALITIES = ['Unripe', 'Overripe', 'Fermented', 'Poor'];
 
 const RecordDelivery = () => {
@@ -49,7 +47,6 @@ const RecordDelivery = () => {
 
   const handleChange = (e) => {
     setForm({ ...form, [e.target.name]: e.target.value });
-    // If they change the quality, clear any previous receipt display
     if (e.target.name === 'quality') {
       setLastReceipt(null);
       setError('');
@@ -62,7 +59,6 @@ const RecordDelivery = () => {
     setError('');
   };
 
-  // Check if current selection is a rejection
   const isRejected = REJECTED_QUALITIES.includes(form.quality);
 
   const handleSubmit = async (e) => {
@@ -82,20 +78,22 @@ const RecordDelivery = () => {
 
     setSubmitting(true);
     try {
-      const response = await staffApi.recordDelivery(form);
+      const payload = { ...form };
+      const response = await staffApi.recordDelivery(payload);
 
-      // Check if the backend rejected the delivery
-      if (response.isRejected) {
+      // ⭐ CRITICAL FIX: Check if the frontend knows it's a rejection
+      // We check BOTH the frontend state (isRejected) and the backend response
+      if (response.isRejected || isRejected) {
         toast.error(response.message || 'Delivery REJECTED. Coffee quality is unacceptable.');
-        setError(`Delivery REJECTED: ${form.quality} coffee cannot be accepted. It will not be added to the farmer's total.`);
-        setLastReceipt(null); // Ensure no receipt is shown
+        setError(`Delivery REJECTED: ${payload.quality} coffee cannot be accepted. It will not be added to the farmer's total.`);
+        setLastReceipt(null); 
       } else {
-        // Delivery accepted
+        // It was accepted
         const updatedFarmers = await staffApi.getAllFarmers();
         setFarmers(updatedFarmers);
         
         const updatedFarmer = updatedFarmers.find(
-          (f) => String(f.id) === String(form.farmerId)
+          (f) => String(f.id) === String(payload.farmerId)
         );
 
         setLastReceipt({
@@ -110,7 +108,7 @@ const RecordDelivery = () => {
         toast.success(`Delivery recorded — Receipt ${response.delivery?.receipt}`);
       }
       
-      // Reset form fields (keep farmer empty, reset to Good)
+      // Reset form fields
       setForm({ farmerId: '', weight: '', quality: 'Good', notes: '' });
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Failed to record delivery');
@@ -143,9 +141,6 @@ const RecordDelivery = () => {
       />
 
       <Row className="g-3">
-        {/* ============================== */}
-        {/* DELIVERY FORM */}
-        {/* ============================== */}
         <Col lg={7}>
           <Card className="border-0 shadow-sm">
             <Card.Header className="bg-white border-bottom" style={{ padding: '14px 20px' }}>
@@ -221,7 +216,6 @@ const RecordDelivery = () => {
                   />
                 </Form.Group>
 
-                {/* 🚨 REJECTION WARNING */}
                 {isRejected && (
                   <Alert variant="danger" className="mb-4 small">
                     <i className="bi bi-exclamation-triangle-fill me-2"></i>
@@ -253,9 +247,6 @@ const RecordDelivery = () => {
           </Card>
         </Col>
 
-        {/* ============================== */}
-        {/* RECEIPT PREVIEW */}
-        {/* ============================== */}
         <Col lg={5}>
           <Card className="border-0 shadow-sm h-100">
             <Card.Header className="bg-white border-bottom no-print" style={{ padding: '14px 20px' }}>
