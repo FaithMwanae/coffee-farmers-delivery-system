@@ -25,7 +25,7 @@ const Reports = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   
-  const [chartRange, setChartRange] = useState('weekly');
+  const [chartRange, setChartRange] = useState('monthly');
   const [activeTab, setActiveTab] = useState('overview');
 
   const loadData = async (range = chartRange) => {
@@ -52,7 +52,94 @@ const Reports = () => {
   }, [chartRange]);
 
   // ============================================
-  // EXPORT FUNCTIONS
+  // OVERALL SUMMARY EXPORTS (WHOLE CO-OPERATIVE)
+  // ============================================
+  
+  const exportOverallSummaryPDF = () => {
+    if (!summary) return toast.warning('Data not loaded yet');
+
+    const doc = new jsPDF();
+    
+    // Header
+    doc.setFontSize(18);
+    doc.text('Kaliluni Factory Co-operative Society', 14, 22);
+    doc.setFontSize(14);
+    doc.text('Overall Performance Summary', 14, 30);
+    doc.setFontSize(10);
+    doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
+    doc.text(`Reporting Period: ${chartRange.charAt(0).toUpperCase() + chartRange.slice(1)}`, 14, 44);
+
+    // 1. KPI Section
+    doc.setFontSize(12);
+    doc.setFont("helvetica", "bold");
+    doc.text("Key Performance Indicators", 14, 55);
+    
+    doc.setFontSize(10);
+    doc.setFont("helvetica", "normal");
+    doc.text(`Total Farmers: ${summary.totalFarmers}`, 14, 63);
+    doc.text(`Total Delivered: ${formatWeight(summary.totalWeight)}`, 14, 70);
+    doc.text(`Total Transactions: ${summary.totalTransactions}`, 14, 77);
+
+    // 2. Top 5 Farmers Table
+    if (charts && charts.topFarmers && charts.topFarmers.length > 0) {
+      doc.setFontSize(12);
+      doc.setFont("helvetica", "bold");
+      doc.text("Top 5 Farmers by Volume", 14, 90);
+
+      const tableColumn = ["Rank", "Farmer Name", "Total Weight Delivered"];
+      const tableRows = charts.topFarmers.map((f, index) => [
+        index + 1,
+        f.name,
+        `${f.weight.toLocaleString()} kg`
+      ]);
+
+      doc.autoTable({
+        head: [tableColumn],
+        body: tableRows,
+        startY: 95,
+        theme: 'grid',
+        styles: { fontSize: 10 },
+        headStyles: { fillColor: [25, 135, 84] }, // Success Green
+      });
+    }
+
+    doc.save(`Overall_Summary_${new Date().toISOString().slice(0,10)}.pdf`);
+    toast.success('Overall PDF Downloaded');
+  };
+
+  const exportOverallSummaryExcel = () => {
+    if (!summary) return toast.warning('Data not loaded yet');
+
+    const wb = XLSX.utils.book_new();
+
+    // 1. KPI Sheet
+    const kpiData = [
+      { Metric: "Total Farmers", Value: summary.totalFarmers },
+      { Metric: "Total Weight Delivered (kg)", Value: summary.totalWeight },
+      { Metric: "Total Transactions", Value: summary.totalTransactions },
+      { Metric: "Report Range", Value: chartRange },
+    ];
+    const wsKpi = XLSX.utils.json_to_sheet(kpiData);
+    XLSX.utils.book_append_sheet(wb, wsKpi, "Summary KPIs");
+
+    // 2. Top Farmers Sheet
+    if (charts && charts.topFarmers) {
+      const topData = charts.topFarmers.map((f, i) => ({
+        'Rank': i + 1,
+        'Farmer Name': f.name,
+        'Total Weight (kg)': f.weight
+      }));
+      const wsTop = XLSX.utils.json_to_sheet(topData);
+      XLSX.utils.book_append_sheet(wb, wsTop, "Top 5 Farmers");
+    }
+
+    XLSX.writeFile(wb, `Overall_Summary_${new Date().toISOString().slice(0,10)}.xlsx`);
+    toast.success('Overall Excel Downloaded');
+  };
+
+
+  // ============================================
+  // INDIVIDUAL FARMER EXPORTS
   // ============================================
   
   const exportFarmerReportPDF = () => {
@@ -60,7 +147,6 @@ const Reports = () => {
 
     const doc = new jsPDF();
     
-    // Header
     doc.setFontSize(18);
     doc.text('Kaliluni Factory Co-operative Society', 14, 22);
     doc.setFontSize(12);
@@ -68,7 +154,6 @@ const Reports = () => {
     doc.setFontSize(10);
     doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
 
-    // Table
     const tableColumn = ["Member No", "Farmer Name", "Phone", "Deliveries", "Total Weight (kg)", "Last Delivery"];
     const tableRows = farmerReport.map(f => [
       f.memberNo,
@@ -85,11 +170,11 @@ const Reports = () => {
       startY: 45,
       theme: 'grid',
       styles: { fontSize: 9 },
-      headStyles: { fillColor: [25, 135, 84] }, // Success Green
+      headStyles: { fillColor: [25, 135, 84] },
     });
 
     doc.save(`Farmer_Delivery_Report_${new Date().toISOString().slice(0,10)}.pdf`);
-    toast.success('PDF Downloaded');
+    toast.success('Farmer PDF Downloaded');
   };
 
   const exportFarmerReportExcel = () => {
@@ -107,9 +192,10 @@ const Reports = () => {
     const ws = XLSX.utils.json_to_sheet(dataToExport);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Delivery By Farmer');
-    XLSX.writeFile(wb, `Delivery_Report_${new Date().toISOString().slice(0,10)}.xlsx`);
-    toast.success('Excel Downloaded');
+    XLSX.writeFile(wb, `Farmer_Delivery_Report_${new Date().toISOString().slice(0,10)}.xlsx`);
+    toast.success('Farmer Excel Downloaded');
   };
+
 
   // ============================================
   // RENDER HELPERS
@@ -179,6 +265,18 @@ const Reports = () => {
       {/* ==================== OVERVIEW TAB ==================== */}
       {activeTab === 'overview' && (
         <>
+          {/* NEW: Export Buttons for Whole Co-operative */}
+          <div className="d-flex justify-content-end mb-3 gap-2">
+            <ButtonGroup size="sm">
+              <Button variant="outline-danger" onClick={exportOverallSummaryPDF}>
+                <i className="bi bi-file-earmark-pdf me-1"></i> Download Summary PDF
+              </Button>
+              <Button variant="outline-success" onClick={exportOverallSummaryExcel}>
+                <i className="bi bi-file-earmark-excel me-1"></i> Download Summary Excel
+              </Button>
+            </ButtonGroup>
+          </div>
+
           <Row className="g-3 mb-4">
             <Col xs={12} md={4}>
               <Card className="border-0 shadow-sm border-start border-4 border-primary">
