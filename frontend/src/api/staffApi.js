@@ -78,7 +78,7 @@ export const staffApi = {
     return data;
   },
 
-  // ⭐ NEW: Fetch Admin's Inventory for auto-filling prices
+  // Fetch Admin's Inventory for auto-filling prices
   getFarmInputs: async () => {
     const { data } = await client.get('/admin/farm-inputs');
     return data;
@@ -87,8 +87,9 @@ export const staffApi = {
   // ============================================
   // TRANSACTIONS
   // ============================================
-  getAllTransactions: async () => {
-    const { data } = await client.get('/staff/transactions');
+  // ⭐ NOW ACCEPTS PARAMS (startDate, endDate) FOR FILTERING
+  getAllTransactions: async (params = {}) => {
+    const { data } = await client.get('/staff/transactions', { params });
     return data;
   },
 

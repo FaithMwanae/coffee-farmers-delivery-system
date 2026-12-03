@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import {
-  Container, Card, Form, Button, Badge, Spinner, Alert, Row, Col, Modal,
+  Container, Card, Form, Button, Badge, Spinner, Alert, Row, Col, Modal, Dropdown,
 } from 'react-bootstrap';
 import { staffApi } from '../../api/staffApi';
 import { formatCurrency, formatDate, formatWeight } from '../../utils/formatters';
@@ -9,6 +9,9 @@ import PageHeader from '../../components/common/PageHeader';
 import StatsCard from '../../components/common/StatsCard';
 import FarmerSearchSelect from '../../components/forms/FarmerSearchSelect';
 import { toast } from 'react-toastify';
+
+// ⭐ IMPORT EXCEL LIBRARY
+import * as XLSX from 'xlsx';
 
 const TransactionManagement = () => {
   const [transactions, setTransactions] = useState([]);
@@ -20,6 +23,9 @@ const TransactionManagement = () => {
   const [advanceInfo, setAdvanceInfo] = useState(null);
   const [loadingInfo, setLoadingInfo] = useState(false);
 
+  // ⭐ NEW: Filter state
+  const [dateRange, setDateRange] = useState('all');
+
   const [form, setForm] = useState({
     farmerId: '',
     type: 'Advance',
@@ -27,15 +33,40 @@ const TransactionManagement = () => {
     description: '',
   });
 
-  const loadAll = async () => {
+  const loadAll = async (range = 'all') => {
     try {
+      setLoading(true);
+      setError('');
+      
+      // Calculate Date Filters
+      let params = {};
+      const today = new Date();
+      
+      if (range === 'daily') {
+        const d = today.toISOString().split('T')[0];
+        params = { startDate: d, endDate: d };
+      } else if (range === 'weekly') {
+        const day = today.getDay(); // 0 = Sun, 1 = Mon
+        const diff = today.getDate() - day + (day === 0 ? -6 : 1); // Adjust to Monday
+        const firstDay = new Date(today.setDate(diff)).toISOString().split('T')[0];
+        const lastDay = new Date(today.setDate(diff + 6)).toISOString().split('T')[0];
+        params = { startDate: firstDay, endDate: lastDay };
+      } else if (range === 'monthly') {
+        const firstDay = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().split('T')[0];
+        const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0).toISOString().split('T')[0];
+        params = { startDate: firstDay, endDate: lastDay };
+      } else if (range === 'season') {
+        params = { startDate: '2026-01-01', endDate: '2026-12-31' };
+      }
+
       const [tx, fm] = await Promise.all([
-        staffApi.getAllTransactions(),
+        staffApi.getAllTransactions(params), // Pass filter params
         staffApi.getAllFarmers(),
       ]);
       setTransactions(tx);
       setFarmers(fm);
     } catch (err) {
+      console.error(err);
       setError('Failed to load data');
     } finally {
       setLoading(false);
@@ -43,8 +74,8 @@ const TransactionManagement = () => {
   };
 
   useEffect(() => {
-    loadAll();
-  }, []);
+    loadAll(dateRange);
+  }, [dateRange]);
 
   // Fetch advance eligibility when farmer or type changes
   useEffect(() => {
@@ -102,13 +133,36 @@ const TransactionManagement = () => {
       setShowModal(false);
       setForm({ farmerId: '', type: 'Advance', amount: '', description: '' });
       setAdvanceInfo(null);
-      loadAll();
+      loadAll(dateRange);
     } catch (err) {
       console.error(err);
       toast.error(err.response?.data?.message || 'Failed to record transaction');
     } finally {
       setSaving(false);
     }
+  };
+
+  // ⭐ EXPORT TO EXCEL
+  const handleExport = () => {
+    if (transactions.length === 0) {
+      return toast.warning('No transactions to export');
+    }
+
+    const dataToExport = transactions.map(t => ({
+      'Date': formatDate(t.date),
+      'Member No': t.memberNo,
+      'Farmer Name': t.farmerName,
+      'Type': t.type,
+      'Description': t.description,
+      'Amount (KES)': t.amount,
+      'Status': t.status,
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(dataToExport);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Transactions');
+    XLSX.writeFile(wb, `Transactions_${dateRange}_${new Date().toISOString().slice(0,10)}.xlsx`);
+    toast.success('Excel downloaded successfully');
   };
 
   const totals = transactions.reduce(
@@ -131,7 +185,7 @@ const TransactionManagement = () => {
       key: 'type',
       label: 'Type',
       render: (v) => (
-        <Badge bg={v === 'Advance' ? 'warning' : v === 'Deduction' ? 'danger' : 'success'}>
+        <Badge bg={v === 'Advance' ? 'warning' : v === 'Deduction' ? 'danger' : 'success'} text={v === 'Advance' ? 'dark' : undefined}>
           {v}
         </Badge>
       ),
@@ -176,10 +230,34 @@ const TransactionManagement = () => {
         subtitle="Record advances, deductions, and input allocations"
         action={
           <Button variant="success" size="sm" onClick={() => setShowModal(true)}>
-            Record Transaction
+            <i className="bi bi-plus-lg me-1"></i> Record Transaction
           </Button>
         }
       />
+
+      {/* ⭐ FILTER & EXPORT BAR */}
+      <Card className="border-0 shadow-sm mb-4">
+        <Card.Body className="d-flex justify-content-between align-items-center flex-wrap gap-3">
+          <div className="d-flex align-items-center gap-3">
+            <span className="fw-semibold text-muted small">Filter By:</span>
+            <Form.Select 
+              value={dateRange} 
+              onChange={(e) => setDateRange(e.target.value)}
+              style={{ width: '180px' }}
+            >
+              <option value="all">All Time</option>
+              <option value="daily">Today (Daily)</option>
+              <option value="weekly">This Week</option>
+              <option value="monthly">This Month</option>
+              <option value="season">Whole Season (2026)</option>
+            </Form.Select>
+          </div>
+          
+          <Button variant="outline-success" onClick={handleExport} disabled={transactions.length === 0}>
+            <i className="bi bi-file-earmark-excel me-2"></i> Export to Excel
+          </Button>
+        </Card.Body>
+      </Card>
 
       <Row className="g-3 mb-4">
         <Col md={3} sm={6}>
@@ -192,7 +270,7 @@ const TransactionManagement = () => {
           <StatsCard title="Pending Approval" value={pendingCount} subtitle="Awaiting CEO" color="info" icon="bi-hourglass-split" />
         </Col>
         <Col md={3} sm={6}>
-          <StatsCard title="Total Transactions" value={transactions.length} subtitle="All time" color="primary" icon="bi-list-check" />
+          <StatsCard title="Total Transactions" value={transactions.length} subtitle="In selected range" color="primary" icon="bi-list-check" />
         </Col>
       </Row>
 
@@ -242,7 +320,7 @@ const TransactionManagement = () => {
               </Form.Select>
             </Form.Group>
 
-            {/* ⭐ Advance eligibility card */}
+            {/* Advance eligibility card */}
             {form.type === 'Advance' && form.farmerId && (
               <>
                 {loadingInfo ? (

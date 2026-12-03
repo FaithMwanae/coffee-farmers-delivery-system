@@ -381,16 +381,28 @@ export const registerFarmer = async (req, res) => {
 };
 
 // ============================================
-// GET /api/staff/transactions
+// GET /api/staff/transactions (WITH DATE FILTER)
 // ============================================
 export const getAllTransactions = async (req, res) => {
+  const { startDate, endDate } = req.query;
+
   try {
-    const result = await pool.query(
-      `SELECT t.*, f.name AS farmer_name, f.member_no
-       FROM transactions t
-       JOIN farmers f ON f.id = t.farmer_id
-       ORDER BY t.date DESC, t.id DESC`
-    );
+    let query = `
+      SELECT t.*, f.name AS farmer_name, f.member_no
+      FROM transactions t
+      JOIN farmers f ON f.id = t.farmer_id
+    `;
+    const values = [];
+
+    // Add date filters if provided
+    if (startDate && endDate) {
+      query += ` WHERE t.date >= $1 AND t.date <= $2`;
+      values.push(startDate, endDate);
+    }
+
+    query += ` ORDER BY t.date DESC, t.id DESC`;
+
+    const result = await pool.query(query, values);
 
     const mapped = result.rows.map((t) => ({
       id: t.id,
@@ -827,7 +839,6 @@ export const getAllInputs = async (req, res) => {
         inv.price AS unit_cost
       FROM inputs i
       JOIN farmers f ON f.id = i.farmer_id
-      /* Use LOWER and TRIM to guarantee a match regardless of spacing/case */
       LEFT JOIN farm_inputs_inventory inv ON LOWER(TRIM(inv.name)) = LOWER(TRIM(i.input_type))
       ORDER BY i.date DESC, i.id DESC
     `);
@@ -848,7 +859,6 @@ export const getAllInputs = async (req, res) => {
       deductedAmount: Number(r.deducted_amount || 0),
       upfrontPaymentMethod: r.upfront_payment_method,
       upfrontPercentage: r.upfront_percentage,
-      /* Return null instead of 0 if no price is found so the frontend can handle it */
       unitCost: r.unit_cost !== null ? Number(r.unit_cost) : null
     }));
 
