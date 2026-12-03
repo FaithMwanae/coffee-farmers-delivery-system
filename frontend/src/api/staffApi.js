@@ -24,7 +24,7 @@ export const staffApi = {
 
   recordDelivery: async (payload) => {
     const { data } = await client.post('/staff/deliveries', payload);
-    return data.delivery;
+    return data; // ⭐ FIXED: Return full data so frontend can check `isRejected`
   },
 
   // ============================================
@@ -78,7 +78,6 @@ export const staffApi = {
     return data;
   },
 
-  // Fetch Admin's Inventory for auto-filling prices
   getFarmInputs: async () => {
     const { data } = await client.get('/admin/farm-inputs');
     return data;
@@ -87,7 +86,6 @@ export const staffApi = {
   // ============================================
   // TRANSACTIONS
   // ============================================
-  // ⭐ NOW ACCEPTS PARAMS (startDate, endDate) FOR FILTERING
   getAllTransactions: async (params = {}) => {
     const { data } = await client.get('/staff/transactions', { params });
     return data;
@@ -121,7 +119,8 @@ export const staffApi = {
   },
 
   bulkReleasePayments: async (farmerIds, method) => {
-    const { data } = await client.post('/staff/payments/bulk', {
+    // ⭐ FIXED: Route is mounted at /api/payments, not /api/staff/payments
+    const { data } = await client.post('/payments/bulk', {
       farmerIds,
       method,
     });
@@ -129,8 +128,9 @@ export const staffApi = {
   },
 
   releasePayment: async (farmerId, payload) => {
+    // ⭐ FIXED: Route is mounted at /api/payments, not /api/staff/payments
     const { data } = await client.post(
-      `/staff/payments/release/${farmerId}`,
+      `/payments/release/${farmerId}`,
       payload
     );
     return data;
@@ -144,8 +144,13 @@ export const staffApi = {
     return data;
   },
 
-  getChartData: async () => {
-    const { data } = await client.get('/staff/charts');
+  getChartData: async (range = 'weekly') => {
+    const { data } = await client.get('/staff/charts', { params: { range } });
+    return data;
+  },
+
+  getDeliveryReportByFarmer: async () => {
+    const { data } = await client.get('/staff/reports/delivery-by-farmer');
     return data;
   },
 
