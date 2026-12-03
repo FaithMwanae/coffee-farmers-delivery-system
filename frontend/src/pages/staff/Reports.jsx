@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Container, Row, Col, Card, Spinner, Alert, Table, Badge, Nav, Form, Button } from 'react-bootstrap';
+import { Container, Row, Col, Card, Spinner, Alert, Table, Nav, Form, Button, ButtonGroup } from 'react-bootstrap';
 import { staffApi } from '../../api/staffApi';
 import { formatCurrency, formatWeight, formatDate } from '../../utils/formatters';
 import PageHeader from '../../components/common/PageHeader';
@@ -10,6 +10,10 @@ import {
 } from 'chart.js';
 import * as XLSX from 'xlsx';
 import { toast } from 'react-toastify';
+
+// PDF Imports
+import jsPDF from 'jspdf';
+import 'jspdf-autotable';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend, ArcElement);
 
@@ -47,7 +51,48 @@ const Reports = () => {
     loadData(chartRange);
   }, [chartRange]);
 
-  const exportFarmerReport = () => {
+  // ============================================
+  // EXPORT FUNCTIONS
+  // ============================================
+  
+  const exportFarmerReportPDF = () => {
+    if (farmerReport.length === 0) return toast.warning('No data to export');
+
+    const doc = new jsPDF();
+    
+    // Header
+    doc.setFontSize(18);
+    doc.text('Kaliluni Factory Co-operative Society', 14, 22);
+    doc.setFontSize(12);
+    doc.text('Delivery Report By Farmer', 14, 30);
+    doc.setFontSize(10);
+    doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
+
+    // Table
+    const tableColumn = ["Member No", "Farmer Name", "Phone", "Deliveries", "Total Weight (kg)", "Last Delivery"];
+    const tableRows = farmerReport.map(f => [
+      f.memberNo,
+      f.farmerName,
+      f.phone || '—',
+      f.totalDeliveries,
+      f.totalWeight.toLocaleString(),
+      f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : '—'
+    ]);
+
+    doc.autoTable({
+      head: [tableColumn],
+      body: tableRows,
+      startY: 45,
+      theme: 'grid',
+      styles: { fontSize: 9 },
+      headStyles: { fillColor: [25, 135, 84] }, // Success Green
+    });
+
+    doc.save(`Farmer_Delivery_Report_${new Date().toISOString().slice(0,10)}.pdf`);
+    toast.success('PDF Downloaded');
+  };
+
+  const exportFarmerReportExcel = () => {
     if (farmerReport.length === 0) return toast.warning('No data to export');
 
     const dataToExport = farmerReport.map(f => ({
@@ -63,8 +108,12 @@ const Reports = () => {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Delivery By Farmer');
     XLSX.writeFile(wb, `Delivery_Report_${new Date().toISOString().slice(0,10)}.xlsx`);
-    toast.success('Report downloaded');
+    toast.success('Excel Downloaded');
   };
+
+  // ============================================
+  // RENDER HELPERS
+  // ============================================
 
   if (loading && !summary) {
     return (
@@ -79,7 +128,6 @@ const Reports = () => {
 
   if (error) return <Alert variant="danger">{error}</Alert>;
 
-  // Chart Configuration
   const barData = {
     labels: charts?.labels || [],
     datasets: [
@@ -115,7 +163,6 @@ const Reports = () => {
     <Container fluid className="px-0">
       <PageHeader title="Reports & Analytics" subtitle="Overview of cooperative performance" />
 
-      {/* TABS */}
       <Nav variant="tabs" className="mb-4">
         <Nav.Item>
           <Nav.Link active={activeTab === 'overview'} onClick={() => setActiveTab('overview')}>
@@ -132,7 +179,6 @@ const Reports = () => {
       {/* ==================== OVERVIEW TAB ==================== */}
       {activeTab === 'overview' && (
         <>
-          {/* KPI Cards */}
           <Row className="g-3 mb-4">
             <Col xs={12} md={4}>
               <Card className="border-0 shadow-sm border-start border-4 border-primary">
@@ -160,7 +206,6 @@ const Reports = () => {
             </Col>
           </Row>
 
-          {/* Charts Section */}
           <Row className="g-3 mb-4">
             <Col lg={8}>
               <Card className="border-0 shadow-sm h-100">
@@ -207,9 +252,14 @@ const Reports = () => {
         <Card className="border-0 shadow-sm">
           <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center">
             <h6 className="mb-0 fw-bold">Delivery Report per Farmer</h6>
-            <Button variant="outline-success" size="sm" onClick={exportFarmerReport}>
-              <i className="bi bi-file-earmark-excel me-1"></i> Export Excel
-            </Button>
+            <ButtonGroup size="sm">
+              <Button variant="outline-danger" onClick={exportFarmerReportPDF}>
+                <i className="bi bi-file-earmark-pdf me-1"></i> PDF
+              </Button>
+              <Button variant="outline-success" onClick={exportFarmerReportExcel}>
+                <i className="bi bi-file-earmark-excel me-1"></i> Excel
+              </Button>
+            </ButtonGroup>
           </Card.Header>
           <Card.Body className="p-0">
             <Table hover responsive className="align-middle mb-0">
