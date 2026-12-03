@@ -25,16 +25,21 @@ const Reports = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   
+  // Chart Filter (for Overview Tab)
   const [chartRange, setChartRange] = useState('monthly');
+  // Table Filter (for Farmer Tab)
+  const [reportRange, setReportRange] = useState('all');
+  
   const [activeTab, setActiveTab] = useState('overview');
 
-  const loadData = async (range = chartRange) => {
+  // Combined Loader
+  const loadData = async (cRange = chartRange, rRange = reportRange) => {
     try {
       setLoading(true);
       const [summaryData, chartsData, farmerData] = await Promise.all([
         staffApi.getReportSummary(),
-        staffApi.getChartData(range),
-        staffApi.getDeliveryReportByFarmer().catch(() => []),
+        staffApi.getChartData(cRange),
+        staffApi.getDeliveryReportByFarmer(rRange).catch(() => []),
       ]);
       setSummary(summaryData);
       setCharts(chartsData);
@@ -47,12 +52,19 @@ const Reports = () => {
     }
   };
 
+  // Reload charts when Chart Range changes
   useEffect(() => {
-    loadData(chartRange);
+    loadData(chartRange, reportRange);
   }, [chartRange]);
 
+  // Reload table when Table Range changes
+  useEffect(() => {
+    loadData(chartRange, reportRange);
+  }, [reportRange]);
+
+
   // ============================================
-  // OVERALL SUMMARY EXPORTS (WHOLE CO-OPERATIVE)
+  // EXPORT FUNCTIONS
   // ============================================
   
   const exportOverallSummaryPDF = () => {
@@ -60,7 +72,6 @@ const Reports = () => {
 
     const doc = new jsPDF();
     
-    // Header
     doc.setFontSize(18);
     doc.text('Kaliluni Factory Co-operative Society', 14, 22);
     doc.setFontSize(14);
@@ -69,7 +80,6 @@ const Reports = () => {
     doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
     doc.text(`Reporting Period: ${chartRange.charAt(0).toUpperCase() + chartRange.slice(1)}`, 14, 44);
 
-    // 1. KPI Section
     doc.setFontSize(12);
     doc.setFont("helvetica", "bold");
     doc.text("Key Performance Indicators", 14, 55);
@@ -80,7 +90,6 @@ const Reports = () => {
     doc.text(`Total Delivered: ${formatWeight(summary.totalWeight)}`, 14, 70);
     doc.text(`Total Transactions: ${summary.totalTransactions}`, 14, 77);
 
-    // 2. Top 5 Farmers Table
     if (charts && charts.topFarmers && charts.topFarmers.length > 0) {
       doc.setFontSize(12);
       doc.setFont("helvetica", "bold");
@@ -99,7 +108,7 @@ const Reports = () => {
         startY: 95,
         theme: 'grid',
         styles: { fontSize: 10 },
-        headStyles: { fillColor: [25, 135, 84] }, // Success Green
+        headStyles: { fillColor: [25, 135, 84] },
       });
     }
 
@@ -111,8 +120,6 @@ const Reports = () => {
     if (!summary) return toast.warning('Data not loaded yet');
 
     const wb = XLSX.utils.book_new();
-
-    // 1. KPI Sheet
     const kpiData = [
       { Metric: "Total Farmers", Value: summary.totalFarmers },
       { Metric: "Total Weight Delivered (kg)", Value: summary.totalWeight },
@@ -122,7 +129,6 @@ const Reports = () => {
     const wsKpi = XLSX.utils.json_to_sheet(kpiData);
     XLSX.utils.book_append_sheet(wb, wsKpi, "Summary KPIs");
 
-    // 2. Top Farmers Sheet
     if (charts && charts.topFarmers) {
       const topData = charts.topFarmers.map((f, i) => ({
         'Rank': i + 1,
@@ -137,11 +143,6 @@ const Reports = () => {
     toast.success('Overall Excel Downloaded');
   };
 
-
-  // ============================================
-  // INDIVIDUAL FARMER EXPORTS
-  // ============================================
-  
   const exportFarmerReportPDF = () => {
     if (farmerReport.length === 0) return toast.warning('No data to export');
 
@@ -153,6 +154,8 @@ const Reports = () => {
     doc.text('Delivery Report By Farmer', 14, 30);
     doc.setFontSize(10);
     doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
+    // ⭐ Show the filter applied in the PDF
+    doc.text(`Filter Applied: ${reportRange.toUpperCase()}`, 14, 44); 
 
     const tableColumn = ["Member No", "Farmer Name", "Phone", "Deliveries", "Total Weight (kg)", "Last Delivery"];
     const tableRows = farmerReport.map(f => [
@@ -167,13 +170,13 @@ const Reports = () => {
     doc.autoTable({
       head: [tableColumn],
       body: tableRows,
-      startY: 45,
+      startY: 50,
       theme: 'grid',
       styles: { fontSize: 9 },
       headStyles: { fillColor: [25, 135, 84] },
     });
 
-    doc.save(`Farmer_Delivery_Report_${new Date().toISOString().slice(0,10)}.pdf`);
+    doc.save(`Farmer_Delivery_Report_${reportRange}_${new Date().toISOString().slice(0,10)}.pdf`);
     toast.success('Farmer PDF Downloaded');
   };
 
@@ -191,8 +194,8 @@ const Reports = () => {
 
     const ws = XLSX.utils.json_to_sheet(dataToExport);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Delivery By Farmer');
-    XLSX.writeFile(wb, `Farmer_Delivery_Report_${new Date().toISOString().slice(0,10)}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, `Delivery_${reportRange}`);
+    XLSX.writeFile(wb, `Farmer_Delivery_Report_${reportRange}_${new Date().toISOString().slice(0,10)}.xlsx`);
     toast.success('Farmer Excel Downloaded');
   };
 
@@ -265,7 +268,6 @@ const Reports = () => {
       {/* ==================== OVERVIEW TAB ==================== */}
       {activeTab === 'overview' && (
         <>
-          {/* NEW: Export Buttons for Whole Co-operative */}
           <div className="d-flex justify-content-end mb-3 gap-2">
             <ButtonGroup size="sm">
               <Button variant="outline-danger" onClick={exportOverallSummaryPDF}>
@@ -348,8 +350,24 @@ const Reports = () => {
       {/* ==================== FARMER REPORT TAB ==================== */}
       {activeTab === 'farmers' && (
         <Card className="border-0 shadow-sm">
-          <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center">
-            <h6 className="mb-0 fw-bold">Delivery Report per Farmer</h6>
+          <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex flex-wrap gap-3 justify-content-between align-items-center">
+            <div className="d-flex align-items-center gap-3">
+              <h6 className="mb-0 fw-bold">Delivery Report per Farmer</h6>
+              {/* ⭐ NEW: Filter Dropdown */}
+              <Form.Select 
+                value={reportRange} 
+                onChange={(e) => setReportRange(e.target.value)}
+                size="sm"
+                style={{ width: '150px' }}
+              >
+                <option value="all">All Time</option>
+                <option value="daily">Today (Daily)</option>
+                <option value="weekly">This Week</option>
+                <option value="monthly">This Month</option>
+                <option value="yearly">This Year</option>
+              </Form.Select>
+            </div>
+            
             <ButtonGroup size="sm">
               <Button variant="outline-danger" onClick={exportFarmerReportPDF}>
                 <i className="bi bi-file-earmark-pdf me-1"></i> PDF
@@ -372,16 +390,24 @@ const Reports = () => {
                 </tr>
               </thead>
               <tbody>
-                {farmerReport.map((f, index) => (
-                  <tr key={index}>
-                    <td><code>{f.memberNo}</code></td>
-                    <td className="fw-semibold">{f.farmerName}</td>
-                    <td>{f.phone || '—'}</td>
-                    <td className="text-center">{f.totalDeliveries}</td>
-                    <td className="text-end fw-bold text-success">{formatWeight(f.totalWeight)}</td>
-                    <td>{f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : '—'}</td>
+                {farmerReport.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="text-center py-4 text-muted">
+                      No deliveries found for the selected period ({reportRange}).
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  farmerReport.map((f, index) => (
+                    <tr key={index}>
+                      <td><code>{f.memberNo}</code></td>
+                      <td className="fw-semibold">{f.farmerName}</td>
+                      <td>{f.phone || '—'}</td>
+                      <td className="text-center">{f.totalDeliveries}</td>
+                      <td className="text-end fw-bold text-success">{formatWeight(f.totalWeight)}</td>
+                      <td>{f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : '—'}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </Table>
           </Card.Body>

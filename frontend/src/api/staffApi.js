@@ -24,7 +24,7 @@ export const staffApi = {
 
   recordDelivery: async (payload) => {
     const { data } = await client.post('/staff/deliveries', payload);
-    return data; // ⭐ FIXED: Return full data so frontend can check `isRejected`
+    return data; 
   },
 
   // ============================================
@@ -119,7 +119,6 @@ export const staffApi = {
   },
 
   bulkReleasePayments: async (farmerIds, method) => {
-    // ⭐ FIXED: Route is mounted at /api/payments, not /api/staff/payments
     const { data } = await client.post('/payments/bulk', {
       farmerIds,
       method,
@@ -128,7 +127,6 @@ export const staffApi = {
   },
 
   releasePayment: async (farmerId, payload) => {
-    // ⭐ FIXED: Route is mounted at /api/payments, not /api/staff/payments
     const { data } = await client.post(
       `/payments/release/${farmerId}`,
       payload
@@ -149,8 +147,11 @@ export const staffApi = {
     return data;
   },
 
-  getDeliveryReportByFarmer: async () => {
-    const { data } = await client.get('/staff/reports/delivery-by-farmer');
+  // ⭐ UPDATED: Now accepts range parameter
+  getDeliveryReportByFarmer: async (range = 'all') => {
+    const { data } = await client.get('/staff/reports/delivery-by-farmer', {
+      params: { range },
+    });
     return data;
   },
 

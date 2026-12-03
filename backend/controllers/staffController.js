@@ -117,7 +117,7 @@ export const recordDelivery = async (req, res) => {
     const farmer = farmerRes.rows[0];
 
     const lastRes = await client.query(
-      `SELECT receipt_no FROM deliveries ORDER BY id DESC LIMIT 1`
+      `SELECT receipt_no FROM deliveries WHERE receipt_no IS NOT NULL ORDER BY id DESC LIMIT 1`
     );
     let nextNo = 481;
     if (lastRes.rows.length > 0) {
@@ -758,21 +758,31 @@ export const getChartData = async (req, res) => {
 };
 
 // ============================================
-// GET /api/staff/reports/delivery-by-farmer
+// GET /api/staff/reports/delivery-by-farmer (UPDATED WITH TIME FILTER)
 // ============================================
 export const getDeliveryReportByFarmer = async (req, res) => {
+  const { range = 'all' } = req.query;
+
   try {
+    // Build the date filter based on the requested range
+    let dateFilter = '';
+    if (range === 'daily') dateFilter = `AND d.date >= NOW() - INTERVAL '1 day'`;
+    else if (range === 'weekly') dateFilter = `AND d.date >= NOW() - INTERVAL '7 days'`;
+    else if (range === 'monthly') dateFilter = `AND d.date >= NOW() - INTERVAL '1 month'`;
+    else if (range === 'yearly') dateFilter = `AND d.date >= NOW() - INTERVAL '1 year'`;
+    // 'all' requires no date filter
+
     const result = await pool.query(`
       SELECT 
         f.member_no,
         f.name AS farmer_name,
         f.phone,
-        COUNT(CASE WHEN d.status = 'Processed' THEN 1 END) AS total_deliveries,
-        COALESCE(SUM(CASE WHEN d.status = 'Processed' THEN d.weight ELSE 0 END), 0) AS total_weight,
-        MAX(CASE WHEN d.status = 'Processed' THEN d.date END) AS last_delivery_date
+        COUNT(CASE WHEN d.status = 'Processed' ${dateFilter} THEN 1 END) AS total_deliveries,
+        COALESCE(SUM(CASE WHEN d.status = 'Processed' ${dateFilter} THEN d.weight ELSE 0 END), 0) AS total_weight,
+        MAX(CASE WHEN d.status = 'Processed' ${dateFilter} THEN d.date END) AS last_delivery_date
       FROM farmers f
       LEFT JOIN deliveries d ON d.farmer_id = f.id
-      GROUP BY f.id
+      GROUP BY f.id, f.member_no, f.name, f.phone
       ORDER BY total_weight DESC
     `);
 
@@ -938,6 +948,21 @@ export const getAllInputs = async (req, res) => {
 };
 
 // ============================================
+// GET /api/staff/inputs/count
+// ============================================
+export const getPendingInputsCount = async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT COUNT(*) FROM inputs WHERE status = 'Pending'`
+    );
+    res.json({ count: Number(result.rows[0].count) });
+  } catch (error) {
+    console.error('Pending inputs count error:', error);
+    res.status(500).json({ message: 'Server error.' });
+  }
+};
+
+// ============================================
 // PUT /api/staff/inputs/:id/status
 // ============================================
 export const updateInputStatus = async (req, res) => {
@@ -948,51 +973,6 @@ export const updateInputStatus = async (req, res) => {
     res.json({ success: true, message: `Input ${status.toLowerCase()}` });
   } catch (error) {
     console.error('Update input status error:', error);
-    res.status(500).json({ message: 'Server error updating status.' });
+    res.status(500).json({ message: 'Server error updating input status.' });
   }
-};
-
-// ============================================
-// POST /api/staff/inputs/:id/issue
-// ============================================
-export const issueInput = async (req, res) => {
-  const { id } = req.params;
-  const { unitCost, upfrontPercentage, paymentMethod, reference } = req.body;
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    const inputRes = await client.query('SELECT * FROM inputs WHERE id = $1', [id]);
-    if (inputRes.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ message: 'Input request not found.' });
-    }
-    const input = inputRes.rows[0];
-
-    const totalCost = Number(unitCost) * Number(input.quantity);
-    const upfrontAmount = totalCost * (Number(upfrontPercentage) / 100);
-    const deductedAmount = totalCost - upfrontAmount;
-
-    await client.query(
-      `UPDATE inputs 
-       SET status = 'Issued', 
-           total_cost = $1,
-           upfront_amount = $2,
-           deducted_amount = $3,
-           upfront_payment_method = $4,
-           upfront_percentage = $5
-       WHERE id = $6`,
-      [totalCost, upfrontAmount, deductedAmount, paymentMethod, upfrontPercentage, id]
-    );
-
-    await client.query('COMMIT');
-    res.json({ success: true, message: 'Input issued successfully.' });
-  } catch (error) {
-    await client.query('ROLLBACK');
-    console.error('Issue input error:', error);
-    res.status(500).json({ message: 'Server error issuing input.' });
-  } finally {
-    client.release();
-  }
-}
+};  
