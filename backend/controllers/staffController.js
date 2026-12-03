@@ -975,4 +975,4 @@ export const updateInputStatus = async (req, res) => {
     console.error('Update input status error:', error);
     res.status(500).json({ message: 'Server error updating input status.' });
   }
-};  
+};
