@@ -1,3 +1,4 @@
+
 import client from './client';
 
 export const farmerApi = {
@@ -56,7 +57,6 @@ export const farmerApi = {
     return data;
   },
 
-  // ⭐ NEW: Fetch available inputs from Admin's inventory
   getInputInventory: async () => {
     const { data } = await client.get('/farmer/inputs/inventory');
     return data;
@@ -102,6 +102,16 @@ export const farmerApi = {
   },
 
   // ============================================
+  // SMS NOTIFICATION PREFERENCES
+  // ============================================
+  updateSmsConsent: async (smsOptIn) => {
+    const { data } = await client.put('/farmer/sms-consent', {
+      smsOptIn,
+    });
+    return data;
+  },
+
+  // ============================================
   // ENABLE FARMER PROFILE
   // ============================================
   enableFarmerProfile: async (payload) => {
@@ -112,7 +122,11 @@ export const farmerApi = {
   // ============================================
   // CHANGE PASSWORD
   // ============================================
-  changePassword: async ({ currentPassword, newPassword, confirmPassword }) => {
+  changePassword: async ({
+    currentPassword,
+    newPassword,
+    confirmPassword,
+  }) => {
     const { data } = await client.post('/auth/change-password', {
       currentPassword,
       newPassword,
