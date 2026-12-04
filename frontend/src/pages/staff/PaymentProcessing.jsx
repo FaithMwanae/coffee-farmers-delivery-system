@@ -1,10 +1,17 @@
-import { useEffect, useState, useMemo } from 'react';
+
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import {
   Container, Card, Badge, Spinner, Alert, Row, Col, Button,
   Modal, Form, Nav,
 } from 'react-bootstrap';
-import { paymentApi } from '../../api/paymentApi'; // ⭐ Use the new paymentApi
-import { formatCurrency, formatWeight, formatDate } from '../../utils/formatters';
+
+import { paymentApi } from '../../api/paymentApi';
+import {
+  formatCurrency,
+  formatWeight,
+  formatDate,
+} from '../../utils/formatters';
+
 import DataTable from '../../components/common/DataTable';
 import PageHeader from '../../components/common/PageHeader';
 import StatsCard from '../../components/common/StatsCard';
@@ -19,13 +26,18 @@ const METHOD_VARIANTS = {
   Cash: 'warning',
 };
 
+const ACTIVE_PAYMENT_STATUSES = ['Pending', 'Processing'];
+
 const PaymentProcessing = () => {
-  const [tab, setTab] = useState('pending'); // 'pending' | 'released'
+  const [tab, setTab] = useState('pending');
+
   const [payments, setPayments] = useState([]);
   const [released, setReleased] = useState([]);
+
   const [loading, setLoading] = useState(true);
   const [releasedLoading, setReleasedLoading] = useState(false);
   const [error, setError] = useState('');
+
   const [releasing, setReleasing] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -40,331 +52,889 @@ const PaymentProcessing = () => {
   const [voucherPayment, setVoucherPayment] = useState(null);
 
   // ============================================
-  // Loaders
+  // LOAD PENDING PAYMENTS
   // ============================================
-  const loadPending = async (silent = false) => {
+
+  const loadPending = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
+
     try {
-      // ⭐ Fetch from the new /api/payments/schedule endpoint
       const data = await paymentApi.getSchedule();
+
       setPayments(Array.isArray(data) ? data : []);
       setError('');
     } catch (err) {
-      setError('Failed to load payment schedule');
+      console.error('Failed to load payment schedule:', err);
+
+      if (!silent) {
+        setError(
+          err.response?.data?.message ||
+          'Failed to load payment schedule'
+        );
+      }
     } finally {
       if (!silent) setLoading(false);
     }
-  };
+  }, []);
 
-  const loadReleased = async (silent = false) => {
+  // ============================================
+  // LOAD RELEASED PAYMENTS
+  // ============================================
+
+  const loadReleased = useCallback(async (silent = false) => {
     if (!silent) setReleasedLoading(true);
+
     try {
-      // ⭐ Fetch from the new /api/payments/released endpoint
       const data = await paymentApi.getReleased();
+
       setReleased(Array.isArray(data) ? data : []);
     } catch (err) {
-      console.error(err);
+      console.error('Failed to load payment history:', err);
     } finally {
       if (!silent) setReleasedLoading(false);
     }
-  };
+  }, []);
+
+  // ============================================
+  // INITIAL LOAD
+  // ============================================
 
   useEffect(() => {
     loadPending();
     loadReleased();
-  }, []);
+  }, [loadPending, loadReleased]);
 
   // ============================================
-  // Auto-Polling for Pending M-Pesa Payments
+  // AUTOMATIC M-PESA STATUS POLLING
   // ============================================
+
   useEffect(() => {
-    // If there are any Pending M-Pesa payments, poll the backend every 10s
-    const hasPending = released.some(p => p.status === 'Pending' && p.method === 'M-Pesa');
-    if (!hasPending) return;
+    const hasActiveMpesaPayments = released.some((payment) => {
+      return (
+        ACTIVE_PAYMENT_STATUSES.includes(payment.status) &&
+        payment.method === 'M-Pesa'
+      );
+    });
+
+    if (!hasActiveMpesaPayments) return undefined;
 
     const interval = setInterval(() => {
-      loadReleased(true); // silent refresh
-    }, 10000); 
+      loadReleased(true);
+    }, 10000);
 
     return () => clearInterval(interval);
-  }, [released]);
+  }, [released, loadReleased]);
+
+  // ============================================
+  // MANUAL REFRESH
+  // ============================================
 
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
-    await Promise.all([loadPending(true), loadReleased(true)]);
-    setIsRefreshing(false);
-    toast.success('Data refreshed');
+
+    try {
+      await Promise.all([
+        loadPending(true),
+        loadReleased(true),
+      ]);
+
+      toast.success('Payment data refreshed');
+    } finally {
+      setIsRefreshing(false);
+    }
   };
 
   // ============================================
-  // Single Release
+  // OPEN RELEASE MODAL
   // ============================================
+
   const openRelease = (payment) => {
     setSelected(payment);
-    setMethod(payment.preferredPaymentMethod || 'M-Pesa');
+
+    setMethod(
+      payment.preferredPaymentMethod || 'M-Pesa'
+    );
+
     setReference('');
     setShowModal(true);
   };
 
   const closeModal = () => {
     if (releasing) return;
+
     setShowModal(false);
     setSelected(null);
   };
 
+  // ============================================
+  // CONFIRM PAYMENT RELEASE
+  // ============================================
+
   const handleConfirmRelease = async () => {
-    if (!selected) return;
-    
-    // Validation for Bank/Cash
+    if (!selected || releasing) return;
+
     if (method !== 'M-Pesa' && !reference.trim()) {
       toast.error('Please enter a reference number');
       return;
     }
 
-    setReleasing(true);
-    try {
-      const farmerId = selected.farmerId ?? selected.id;
-      if (!farmerId) {
-        toast.error('Farmer ID is missing — cannot release');
-        setReleasing(false);
-        return;
-      }
+    const farmerId = selected.farmerId ?? selected.id;
 
-      // ⭐ Call the new release endpoint
+    if (!farmerId) {
+      toast.error('Farmer ID is missing');
+      return;
+    }
+
+    const amount = Number(
+      selected.net ?? selected.netPayable
+    );
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error('Invalid payment amount');
+      return;
+    }
+
+    setReleasing(true);
+
+    try {
       const result = await paymentApi.release(farmerId, {
-        amount: Number(selected.net || selected.netPayable) || 0,
+        amount,
         method,
-        reference: method === 'M-Pesa' ? undefined : reference.trim(),
+        reference:
+          method === 'M-Pesa'
+            ? undefined
+            : reference.trim(),
       });
 
-      toast.success(result.message || `Payment processed for ${selected.farmerName || selected.name}`);
+      toast.success(
+        result.message ||
+        `Payment initiated for ${
+          selected.farmerName || selected.name
+        }`
+      );
 
-      // If it's not M-Pesa, show the voucher immediately
+      // Create voucher for manual payment methods.
       if (method !== 'M-Pesa') {
         setVoucherPayment({
-          id: Date.now(),
+          id: result.transaction?.id || Date.now(),
           farmerId,
-          farmerName: selected.farmerName || selected.name,
+          farmerName:
+            selected.farmerName || selected.name,
           memberNo: selected.memberNo,
           phone: selected.phone,
-          amount: Number(selected.net || selected.netPayable) || 0,
+          amount,
           method,
           reference: reference.trim(),
           date: new Date().toISOString(),
           releasedBy: 'You',
+          status: 'Completed',
         });
+
         setShowVoucher(true);
       }
 
       setShowModal(false);
       setSelected(null);
 
-      await Promise.all([loadPending(), loadReleased()]);
-      
-      // If M-Pesa, switch to released tab automatically so they can see the pending status
+      await Promise.all([
+        loadPending(),
+        loadReleased(),
+      ]);
+
+      // Show the M-Pesa transaction in payment history.
       if (method === 'M-Pesa') {
         setTab('released');
       }
-
     } catch (err) {
-      toast.error(err.response?.data?.message || err.response?.data?.details?.errorMessage || 'Failed to release payment');
+      console.error('Payment release error:', err);
+
+      toast.error(
+        err.response?.data?.message ||
+        err.response?.data?.details?.errorMessage ||
+        'Failed to release payment'
+      );
     } finally {
       setReleasing(false);
     }
   };
 
   // ============================================
-  // Totals & CSV
+  // PENDING PAYMENT TOTALS
   // ============================================
-  const totals = useMemo(
-    () =>
-      payments.reduce(
-        (acc, p) => {
-          acc.gross += Number(p.gross) || 0;
-          acc.net += Number(p.net || p.netPayable) || 0;
-          acc.advances += Number(p.advances) || 0;
-          acc.deductions += Number(p.deductions) || 0;
-          if (!p.status || p.status === 'Pending') acc.pending += 1;
-          return acc;
-        },
-        { gross: 0, net: 0, advances: 0, deductions: 0, pending: 0 }
-      ),
-    [payments]
-  );
 
-  const releasedTotals = useMemo(
-    () =>
-      released.reduce(
-        (acc, p) => {
-          const amt = Number(p.amount) || 0;
-          
-          if (p.status === 'Completed') {
-            acc.completedTotal += amt;
-            acc.byMethod[p.method] = (acc.byMethod[p.method] || 0) + amt;
-          } else if (p.status === 'Pending') {
-            acc.pendingTotal += amt;
-          }
-          
-          return acc;
-        },
-        { completedTotal: 0, pendingTotal: 0, byMethod: {} }
-      ),
-    [released]
-  );
+  const totals = useMemo(() => {
+    return payments.reduce(
+      (acc, payment) => {
+        acc.gross += Number(payment.gross) || 0;
+
+        acc.net += Number(
+          payment.net ?? payment.netPayable
+        ) || 0;
+
+        acc.advances += Number(payment.advances) || 0;
+        acc.deductions += Number(payment.deductions) || 0;
+
+        if (
+          !payment.status ||
+          payment.status === 'Pending'
+        ) {
+          acc.pending += 1;
+        }
+
+        return acc;
+      },
+      {
+        gross: 0,
+        net: 0,
+        advances: 0,
+        deductions: 0,
+        pending: 0,
+      }
+    );
+  }, [payments]);
+
+  // ============================================
+  // RELEASED PAYMENT TOTALS
+  // ============================================
+
+  const releasedTotals = useMemo(() => {
+    return released.reduce(
+      (acc, payment) => {
+        const amount = Number(payment.amount) || 0;
+
+        if (payment.status === 'Completed') {
+          acc.completedTotal += amount;
+
+          acc.byMethod[payment.method] =
+            (acc.byMethod[payment.method] || 0) + amount;
+        } else if (
+          ACTIVE_PAYMENT_STATUSES.includes(payment.status)
+        ) {
+          acc.pendingTotal += amount;
+        }
+
+        return acc;
+      },
+      {
+        completedTotal: 0,
+        pendingTotal: 0,
+        byMethod: {},
+      }
+    );
+  }, [released]);
+
+  // ============================================
+  // CSV EXPORT
+  // ============================================
 
   const handleExportCSV = () => {
     const isPending = tab === 'pending';
-    const rows = isPending ? payments : released;
-    const header = isPending
-      ? ['Member No', 'Farmer', 'Phone', 'Weight', 'Rate', 'Gross', 'Advances', 'Deductions', 'Net', 'Status']
-      : ['Member No', 'Farmer', 'Phone', 'Amount', 'Method', 'Reference', 'Date', 'Status'];
 
-    const data = rows.map((p) => {
+    const rows = isPending ? payments : released;
+
+    const header = isPending
+      ? [
+          'Member No',
+          'Farmer',
+          'Phone',
+          'Weight',
+          'Rate',
+          'Gross',
+          'Advances',
+          'Deductions',
+          'Net',
+          'Status',
+        ]
+      : [
+          'Member No',
+          'Farmer',
+          'Phone',
+          'Amount',
+          'Method',
+          'Reference',
+          'Date',
+          'Status',
+        ];
+
+    const data = rows.map((payment) => {
       if (isPending) {
-        return [p.memberNo || '', p.farmerName || p.name || '', p.phone || '', p.totalWeight || 0, p.rate || 0, p.gross || 0, p.advances || 0, p.deductions || 0, p.net || p.netPayable || 0, p.status || 'Pending'];
+        return [
+          payment.memberNo || '',
+          payment.farmerName || payment.name || '',
+          payment.phone || '',
+          payment.totalWeight || 0,
+          payment.rate || 0,
+          payment.gross || 0,
+          payment.advances || 0,
+          payment.deductions || 0,
+          payment.net ?? payment.netPayable ?? 0,
+          payment.status || 'Pending',
+        ];
       }
-      return [p.memberNo || '', p.farmerName || '', p.phone || '', p.amount || 0, p.method || '', p.reference || '', p.date ? formatDate(p.date) : '', p.status || 'Completed'];
+
+      return [
+        payment.memberNo || '',
+        payment.farmerName || '',
+        payment.phone || '',
+        payment.amount || 0,
+        payment.method || '',
+        payment.reference || '',
+        payment.date ? formatDate(payment.date) : '',
+        payment.status || '',
+      ];
     });
 
-    const csv = [header, ...data].map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const csv = [header, ...data]
+      .map((row) =>
+        row
+          .map((value) =>
+            `"${String(value).replace(/"/g, '""')}"`
+          )
+          .join(',')
+      )
+      .join('\n');
+
+    const blob = new Blob([csv], {
+      type: 'text/csv;charset=utf-8;',
+    });
+
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
+
     link.href = url;
-    link.download = `payments-${isPending ? 'pending' : 'released'}-${new Date().toISOString().slice(0, 10)}.csv`;
+
+    link.download =
+      `payments-${isPending ? 'pending' : 'released'}-${new Date()
+        .toISOString()
+        .slice(0, 10)}.csv`;
+
     link.click();
+
     URL.revokeObjectURL(url);
+
     toast.success('CSV exported');
   };
 
   // ============================================
-  // Columns
+  // PENDING TABLE COLUMNS
   // ============================================
+
   const pendingColumns = [
-    { key: 'memberNo', label: 'Member No.', render: (v) => <code className="small">{v}</code> },
     {
-      key: 'farmerName', label: 'Farmer',
-      render: (v, row) => (<div><div className="fw-semibold">{v || row.name}</div>{row.phone && <small className="text-muted">{row.phone}</small>}</div>),
+      key: 'memberNo',
+      label: 'Member No.',
+      render: (value) => (
+        <code className="small">{value}</code>
+      ),
     },
-    { key: 'totalWeight', label: 'Weight', render: (v) => <span className="num">{formatWeight(v)}</span> },
-    { key: 'gross', label: 'Gross', render: (v) => <span className="num">{formatCurrency(v)}</span> },
-    { key: 'advances', label: 'Advances', render: (v) => <span className="num text-danger">− {formatCurrency(v)}</span> },
-    { key: 'deductions', label: 'Deductions', render: (v) => <span className="num text-danger">− {formatCurrency(v)}</span> },
-    { key: 'net', label: 'Net Pay', render: (v, row) => <span className="num fw-bold text-success">{formatCurrency(v || row.netPayable)}</span> },
     {
-      key: 'status', label: 'Status',
-      render: (v) => {
-        const s = v || 'Pending';
-        return <Badge bg={s === 'Released' ? 'success' : 'warning'} text={s !== 'Released' ? 'dark' : undefined}>{s}</Badge>;
+      key: 'farmerName',
+      label: 'Farmer',
+      render: (value, row) => (
+        <div>
+          <div className="fw-semibold">
+            {value || row.name}
+          </div>
+
+          {row.phone && (
+            <small className="text-muted">
+              {row.phone}
+            </small>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'totalWeight',
+      label: 'Weight',
+      render: (value) => (
+        <span className="num">{formatWeight(value)}</span>
+      ),
+    },
+    {
+      key: 'gross',
+      label: 'Gross',
+      render: (value) => (
+        <span className="num">
+          {formatCurrency(value)}
+        </span>
+      ),
+    },
+    {
+      key: 'advances',
+      label: 'Advances',
+      render: (value) => (
+        <span className="num text-danger">
+          − {formatCurrency(value)}
+        </span>
+      ),
+    },
+    {
+      key: 'deductions',
+      label: 'Deductions',
+      render: (value) => (
+        <span className="num text-danger">
+          − {formatCurrency(value)}
+        </span>
+      ),
+    },
+    {
+      key: 'net',
+      label: 'Net Pay',
+      render: (value, row) => (
+        <span className="num fw-bold text-success">
+          {formatCurrency(value ?? row.netPayable)}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (value) => {
+        const status = value || 'Pending';
+
+        return (
+          <Badge
+            bg={
+              status === 'Released'
+                ? 'success'
+                : status === 'Processing'
+                  ? 'info'
+                  : 'warning'
+            }
+            text={
+              ['Pending', 'Processing'].includes(status)
+                ? 'dark'
+                : undefined
+            }
+          >
+            {status}
+          </Badge>
+        );
       },
     },
     {
-      key: 'actions', label: '',
-      render: (_, row) => row.status === 'Released' ? (
-        <Button size="sm" variant="outline-secondary" disabled><i className="bi bi-check2 me-1"></i>Paid</Button>
-      ) : (
-        <Button size="sm" variant="success" onClick={() => openRelease(row)}><i className="bi bi-send me-1"></i>Release</Button>
-      ),
+      key: 'actions',
+      label: '',
+      render: (_, row) =>
+        row.status === 'Released' ? (
+          <Button
+            size="sm"
+            variant="outline-secondary"
+            disabled
+          >
+            <i className="bi bi-check2 me-1" />
+            Paid
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="success"
+            onClick={() => openRelease(row)}
+            disabled={
+              ['Processing', 'Pending Approval'].includes(row.status)
+            }
+          >
+            <i className="bi bi-send me-1" />
+            Release
+          </Button>
+        ),
     },
   ];
+
+  // ============================================
+  // RELEASED TABLE COLUMNS
+  // ============================================
 
   const releasedColumns = [
-    { key: 'date', label: 'Date', render: (v) => <span className="small text-muted">{formatDate(v)}</span> },
-    { key: 'memberNo', label: 'Member No.', render: (v) => <code className="small">{v}</code> },
     {
-      key: 'farmerName', label: 'Farmer',
-      render: (v, row) => (<div><div className="fw-semibold">{v}</div>{row.phone && <small className="text-muted">{row.phone}</small>}</div>),
+      key: 'date',
+      label: 'Date',
+      render: (value) => (
+        <span className="small text-muted">
+          {formatDate(value)}
+        </span>
+      ),
     },
-    { key: 'amount', label: 'Amount', render: (v) => <span className="num fw-bold text-success">{formatCurrency(v)}</span> },
-    { key: 'method', label: 'Method', render: (v) => <Badge bg={METHOD_VARIANTS[v] || 'secondary'} className="fw-normal">{v || '—'}</Badge> },
-    { key: 'reference', label: 'Reference', render: (v) => (v ? <code className="small">{v}</code> : <span className="text-muted">—</span>) },
-    { key: 'releasedBy', label: 'By', render: (v) => <span className="small text-muted">{v || '—'}</span> },
     {
-      key: 'status', label: 'Status',
-      render: (v) => {
-        if (v === 'Pending') return <Badge bg="warning" text="dark" className="pulse-badge"><Spinner animation="border" size="sm" className="me-1" style={{width:'10px', height:'10px', borderWidth:'2px'}} /> Pending</Badge>;
-        if (v === 'Failed') return <Badge bg="danger">Failed</Badge>;
-        return <Badge bg="success">Completed</Badge>;
+      key: 'memberNo',
+      label: 'Member No.',
+      render: (value) => (
+        <code className="small">{value}</code>
+      ),
+    },
+    {
+      key: 'farmerName',
+      label: 'Farmer',
+      render: (value, row) => (
+        <div>
+          <div className="fw-semibold">{value}</div>
+
+          {row.phone && (
+            <small className="text-muted">
+              {row.phone}
+            </small>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'amount',
+      label: 'Amount',
+      render: (value) => (
+        <span className="num fw-bold text-success">
+          {formatCurrency(value)}
+        </span>
+      ),
+    },
+    {
+      key: 'method',
+      label: 'Method',
+      render: (value) => (
+        <Badge
+          bg={METHOD_VARIANTS[value] || 'secondary'}
+          className="fw-normal"
+        >
+          {value || '—'}
+        </Badge>
+      ),
+    },
+    {
+      key: 'reference',
+      label: 'Reference',
+      render: (value) =>
+        value ? (
+          <code className="small">{value}</code>
+        ) : (
+          <span className="text-muted">—</span>
+        ),
+    },
+    {
+      key: 'releasedBy',
+      label: 'By',
+      render: (value) => (
+        <span className="small text-muted">
+          {value || '—'}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (value) => {
+        if (value === 'Pending') {
+          return (
+            <Badge
+              bg="warning"
+              text="dark"
+              className="pulse-badge"
+            >
+              <Spinner
+                animation="border"
+                size="sm"
+                className="me-1"
+                style={{
+                  width: '10px',
+                  height: '10px',
+                  borderWidth: '2px',
+                }}
+              />
+              Pending
+            </Badge>
+          );
+        }
+
+        if (value === 'Processing') {
+          return (
+            <Badge bg="info" text="dark">
+              <Spinner
+                animation="border"
+                size="sm"
+                className="me-1"
+                style={{
+                  width: '10px',
+                  height: '10px',
+                  borderWidth: '2px',
+                }}
+              />
+              Processing
+            </Badge>
+          );
+        }
+
+        if (value === 'Failed') {
+          return <Badge bg="danger">Failed</Badge>;
+        }
+
+        if (value === 'Completed') {
+          return <Badge bg="success">Completed</Badge>;
+        }
+
+        return (
+          <Badge bg="secondary">
+            {value || 'Unknown'}
+          </Badge>
+        );
       },
     },
     {
-      key: 'actions', label: '',
-      render: (_, row) => (
+      key: 'actions',
+      label: '',
+      render: (_, row) =>
         row.status === 'Completed' ? (
-          <Button size="sm" variant="outline-secondary" onClick={() => { setVoucherPayment(row); setShowVoucher(true); }}>
-            <i className="bi bi-receipt me-1"></i>Voucher
+          <Button
+            size="sm"
+            variant="outline-secondary"
+            onClick={() => {
+              setVoucherPayment(row);
+              setShowVoucher(true);
+            }}
+          >
+            <i className="bi bi-receipt me-1" />
+            Voucher
           </Button>
-        ) : null
-      ),
+        ) : null,
     },
   ];
 
+  // ============================================
+  // CURRENT TAB DATA
+  // ============================================
+
   const isPendingTab = tab === 'pending';
-  const displayLoading = isPendingTab ? loading : releasedLoading;
-  const rowsForTable = isPendingTab ? payments : released;
-  const columns = isPendingTab ? pendingColumns : releasedColumns;
+
+  const displayLoading = isPendingTab
+    ? loading
+    : releasedLoading;
+
+  const rowsForTable = isPendingTab
+    ? payments
+    : released;
+
+  const columns = isPendingTab
+    ? pendingColumns
+    : releasedColumns;
+
+  // ============================================
+  // RENDER
+  // ============================================
 
   return (
     <Container fluid className="px-0">
       <style>{`
-        .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-        .payment-tabs .nav-link { color: var(--kl-muted); font-weight: 500; border: none; border-bottom: 2px solid transparent; padding: 10px 16px; border-radius: 0; }
-        .payment-tabs .nav-link:hover { color: var(--kl-primary); }
-        .payment-tabs .nav-link.active { color: var(--kl-primary); background: transparent; border-bottom-color: var(--kl-primary); }
-        .pulse-badge { animation: pulse 2s infinite; }
-        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.7; } 100% { opacity: 1; } }
+        .num {
+          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
+        }
+
+        .payment-tabs .nav-link {
+          color: var(--kl-muted);
+          font-weight: 500;
+          border: none;
+          border-bottom: 2px solid transparent;
+          padding: 10px 16px;
+          border-radius: 0;
+        }
+
+        .payment-tabs .nav-link:hover {
+          color: var(--kl-primary);
+        }
+
+        .payment-tabs .nav-link.active {
+          color: var(--kl-primary);
+          background: transparent;
+          border-bottom-color: var(--kl-primary);
+        }
+
+        .pulse-badge {
+          animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+          0% { opacity: 1; }
+          50% { opacity: 0.7; }
+          100% { opacity: 1; }
+        }
       `}</style>
 
       <PageHeader
         title="Payment Processing"
-        subtitle={`Season ${new Date().getFullYear()} — ${totals.pending} farmer${totals.pending === 1 ? '' : 's'} pending release`}
+        subtitle={`Season ${new Date().getFullYear()} — ${
+          totals.pending
+        } farmer${totals.pending === 1 ? '' : 's'} pending release`}
         action={
           <div className="d-flex gap-2">
-            <Button variant="outline-secondary" size="sm" onClick={handleManualRefresh} disabled={isRefreshing}>
-              <i className={`bi bi-arrow-clockwise me-1 ${isRefreshing ? 'spin' : ''}`}></i>
+            <Button
+              variant="outline-secondary"
+              size="sm"
+              onClick={handleManualRefresh}
+              disabled={isRefreshing}
+            >
+              <i
+                className={`bi bi-arrow-clockwise me-1 ${
+                  isRefreshing ? 'spin' : ''
+                }`}
+              />
+
               {isRefreshing ? 'Refreshing...' : 'Refresh'}
             </Button>
-            <Button variant="outline-secondary" size="sm" onClick={handleExportCSV}>
-              <i className="bi bi-download me-1"></i>
+
+            <Button
+              variant="outline-secondary"
+              size="sm"
+              onClick={handleExportCSV}
+            >
+              <i className="bi bi-download me-1" />
               Export {isPendingTab ? 'Pending' : 'Released'}
             </Button>
           </div>
         }
       />
 
-      {/* KPI band */}
+      {/* ======================================
+          KPI CARDS
+      ====================================== */}
+
       <Row className="g-3 mb-4">
         {isPendingTab ? (
           <>
-            <Col xs={6} lg={3}><StatsCard title="Gross Payout" value={formatCurrency(totals.gross)} subtitle={`${payments.length} farmer${payments.length === 1 ? '' : 's'}`} color="primary" icon="bi-cash-stack" /></Col>
-            <Col xs={6} lg={3}><StatsCard title="Advances" value={formatCurrency(totals.advances)} subtitle="Already issued" color="warning" icon="bi-arrow-down-circle" /></Col>
-            <Col xs={6} lg={3}><StatsCard title="Deductions" value={formatCurrency(totals.deductions)} subtitle="Loans, inputs, fees" color="danger" icon="bi-dash-circle" /></Col>
-            <Col xs={6} lg={3}><StatsCard title="Net Payable" value={formatCurrency(totals.net)} subtitle={`${totals.pending} pending`} color="success" icon="bi-wallet2" /></Col>
+            <Col xs={6} lg={3}>
+              <StatsCard
+                title="Gross Payout"
+                value={formatCurrency(totals.gross)}
+                subtitle={`${payments.length} farmers`}
+                color="primary"
+                icon="bi-cash-stack"
+              />
+            </Col>
+
+            <Col xs={6} lg={3}>
+              <StatsCard
+                title="Advances"
+                value={formatCurrency(totals.advances)}
+                subtitle="Already issued"
+                color="warning"
+                icon="bi-arrow-down-circle"
+              />
+            </Col>
+
+            <Col xs={6} lg={3}>
+              <StatsCard
+                title="Deductions"
+                value={formatCurrency(totals.deductions)}
+                subtitle="Loans, inputs, fees"
+                color="danger"
+                icon="bi-dash-circle"
+              />
+            </Col>
+
+            <Col xs={6} lg={3}>
+              <StatsCard
+                title="Net Payable"
+                value={formatCurrency(totals.net)}
+                subtitle={`${totals.pending} pending`}
+                color="success"
+                icon="bi-wallet2"
+              />
+            </Col>
           </>
         ) : (
           <>
-            <Col xs={6} lg={3}><StatsCard title="Total Paid" value={formatCurrency(releasedTotals.completedTotal)} subtitle={`${released.filter(p => p.status === 'Completed').length} completed`} color="success" icon="bi-check-circle" /></Col>
-            <Col xs={6} lg={3}><StatsCard title="Pending M-Pesa" value={formatCurrency(releasedTotals.pendingTotal)} subtitle={`${released.filter(p => p.status === 'Pending').length} awaiting`} color="warning" icon="bi-hourglass-split" /></Col>
-            <Col xs={6} lg={3}><StatsCard title="Via Bank" value={formatCurrency(releasedTotals.byMethod['Bank Transfer'] || 0)} subtitle="Bank transfers" color="primary" icon="bi-bank" /></Col>
-            <Col xs={6} lg={3}><StatsCard title="Via Cash" value={formatCurrency(releasedTotals.byMethod['Cash'] || 0)} subtitle="Cash payouts" color="warning" icon="bi-cash" /></Col>
+            <Col xs={6} lg={3}>
+              <StatsCard
+                title="Total Paid"
+                value={formatCurrency(releasedTotals.completedTotal)}
+                subtitle={`${
+                  released.filter(
+                    (p) => p.status === 'Completed'
+                  ).length
+                } completed`}
+                color="success"
+                icon="bi-check-circle"
+              />
+            </Col>
+
+            <Col xs={6} lg={3}>
+              <StatsCard
+                title="Pending M-Pesa"
+                value={formatCurrency(releasedTotals.pendingTotal)}
+                subtitle={`${
+                  released.filter((p) =>
+                    ACTIVE_PAYMENT_STATUSES.includes(p.status)
+                  ).length
+                } awaiting`}
+                color="warning"
+                icon="bi-hourglass-split"
+              />
+            </Col>
+
+            <Col xs={6} lg={3}>
+              <StatsCard
+                title="Via Bank"
+                value={formatCurrency(
+                  releasedTotals.byMethod['Bank Transfer'] || 0
+                )}
+                subtitle="Bank transfers"
+                color="primary"
+                icon="bi-bank"
+              />
+            </Col>
+
+            <Col xs={6} lg={3}>
+              <StatsCard
+                title="Via Cash"
+                value={formatCurrency(
+                  releasedTotals.byMethod.Cash || 0
+                )}
+                subtitle="Cash payouts"
+                color="warning"
+                icon="bi-cash"
+              />
+            </Col>
           </>
         )}
       </Row>
 
-      {/* Main Tabs */}
+      {/* ======================================
+          MAIN TABS
+      ====================================== */}
+
       <Card className="border-0 shadow-sm">
         <Card.Header className="bg-white border-bottom p-0">
           <Nav variant="tabs" className="payment-tabs flex-grow-1">
             <Nav.Item>
-              <Nav.Link active={tab === 'pending'} onClick={() => setTab('pending')}>
-                <i className="bi bi-hourglass-split me-2"></i>Pending Release
-                {totals.pending > 0 && <Badge bg="warning" text="dark" className="ms-2 fw-normal">{totals.pending}</Badge>}
+              <Nav.Link
+                active={tab === 'pending'}
+                onClick={() => setTab('pending')}
+              >
+                <i className="bi bi-hourglass-split me-2" />
+                Pending Release
+
+                {totals.pending > 0 && (
+                  <Badge
+                    bg="warning"
+                    text="dark"
+                    className="ms-2 fw-normal"
+                  >
+                    {totals.pending}
+                  </Badge>
+                )}
               </Nav.Link>
             </Nav.Item>
+
             <Nav.Item>
-              <Nav.Link active={tab === 'released'} onClick={() => setTab('released')}>
-                <i className="bi bi-check2-circle me-2"></i>Payment History
-                {released.length > 0 && <Badge bg="success" className="ms-2 fw-normal">{released.length}</Badge>}
+              <Nav.Link
+                active={tab === 'released'}
+                onClick={() => setTab('released')}
+              >
+                <i className="bi bi-check2-circle me-2" />
+                Payment History
+
+                {released.length > 0 && (
+                  <Badge bg="success" className="ms-2 fw-normal">
+                    {released.length}
+                  </Badge>
+                )}
               </Nav.Link>
             </Nav.Item>
           </Nav>
@@ -372,68 +942,255 @@ const PaymentProcessing = () => {
 
         <Card.Body className="p-0">
           {displayLoading ? (
-            <div className="text-center py-5"><Spinner animation="border" variant="success" /><p className="text-muted mt-3 mb-0 small">Loading {isPendingTab ? 'pending payments' : 'payment history'}...</p></div>
+            <div className="text-center py-5">
+              <Spinner animation="border" variant="success" />
+
+              <p className="text-muted mt-3 mb-0 small">
+                Loading{' '}
+                {isPendingTab
+                  ? 'pending payments'
+                  : 'payment history'}
+                ...
+              </p>
+            </div>
           ) : error && isPendingTab ? (
-            <Alert variant="danger" className="m-3">{error}</Alert>
+            <Alert variant="danger" className="m-3">
+              {error}
+            </Alert>
           ) : rowsForTable.length === 0 ? (
-            <div className="text-center py-5"><i className={`bi ${isPendingTab ? 'bi-inbox' : 'bi-receipt'} text-muted`} style={{ fontSize: '2.5rem' }}></i><p className="text-muted mt-3 mb-0 small">{isPendingTab ? 'No farmers pending payment for this season.' : 'No payments released yet this season.'}</p></div>
+            <div className="text-center py-5">
+              <i
+                className={`bi ${
+                  isPendingTab ? 'bi-inbox' : 'bi-receipt'
+                } text-muted`}
+                style={{ fontSize: '2.5rem' }}
+              />
+
+              <p className="text-muted mt-3 mb-0 small">
+                {isPendingTab
+                  ? 'No farmers pending payment for this season.'
+                  : 'No payments released yet this season.'}
+              </p>
+            </div>
           ) : (
-            <DataTable columns={columns} data={rowsForTable} searchPlaceholder={isPendingTab ? 'Search by farmer, member no, or phone...' : 'Search by farmer, member no, method, or reference...'} searchKeys={isPendingTab ? ['farmerName', 'name', 'memberNo', 'phone'] : ['farmerName', 'memberNo', 'phone', 'method', 'reference', 'status']} itemsPerPage={10} />
+            <DataTable
+              columns={columns}
+              data={rowsForTable}
+              searchPlaceholder={
+                isPendingTab
+                  ? 'Search by farmer, member no, or phone...'
+                  : 'Search by farmer, member no, method, or reference...'
+              }
+              searchKeys={
+                isPendingTab
+                  ? ['farmerName', 'name', 'memberNo', 'phone']
+                  : [
+                      'farmerName',
+                      'memberNo',
+                      'phone',
+                      'method',
+                      'reference',
+                      'status',
+                    ]
+              }
+              itemsPerPage={10}
+            />
           )}
         </Card.Body>
       </Card>
 
-      {/* Release Modal */}
-      <Modal show={showModal} onHide={closeModal} centered backdrop="static">
-        <Modal.Header closeButton={!releasing}><Modal.Title style={{ fontSize: '1rem' }}>Confirm Payment Release</Modal.Title></Modal.Header>
+      {/* ======================================
+          RELEASE PAYMENT MODAL
+      ====================================== */}
+
+      <Modal
+        show={showModal}
+        onHide={closeModal}
+        centered
+        backdrop="static"
+      >
+        <Modal.Header closeButton={!releasing}>
+          <Modal.Title style={{ fontSize: '1rem' }}>
+            Confirm Payment Release
+          </Modal.Title>
+        </Modal.Header>
+
         <Modal.Body>
           {selected && (
             <>
-              <div className="border rounded p-3 mb-3" style={{ background: '#fafbfc' }}>
-                <div className="d-flex justify-content-between py-1"><span className="text-muted small">Farmer</span><strong className="small">{selected.farmerName || selected.name}</strong></div>
-                <div className="d-flex justify-content-between py-1"><span className="text-muted small">Member No.</span><code>{selected.memberNo}</code></div>
-                {selected.phone && <div className="d-flex justify-content-between py-1"><span className="text-muted small">Phone</span><span className="small">{selected.phone}</span></div>}
-                <div className="d-flex justify-content-between py-1 border-top mt-2 pt-2"><span className="text-muted small fw-semibold">Net Amount</span><strong className="text-success" style={{ fontSize: '1.15rem' }}>{formatCurrency(selected.net || selected.netPayable)}</strong></div>
+              <div
+                className="border rounded p-3 mb-3"
+                style={{ background: '#fafbfc' }}
+              >
+                <div className="d-flex justify-content-between py-1">
+                  <span className="text-muted small">
+                    Farmer
+                  </span>
+
+                  <strong className="small">
+                    {selected.farmerName || selected.name}
+                  </strong>
+                </div>
+
+                <div className="d-flex justify-content-between py-1">
+                  <span className="text-muted small">
+                    Member No.
+                  </span>
+
+                  <code>{selected.memberNo}</code>
+                </div>
+
+                {selected.phone && (
+                  <div className="d-flex justify-content-between py-1">
+                    <span className="text-muted small">
+                      Phone
+                    </span>
+
+                    <span className="small">
+                      {selected.phone}
+                    </span>
+                  </div>
+                )}
+
+                <div className="d-flex justify-content-between py-1 border-top mt-2 pt-2">
+                  <span className="text-muted small fw-semibold">
+                    Net Amount
+                  </span>
+
+                  <strong
+                    className="text-success"
+                    style={{ fontSize: '1.15rem' }}
+                  >
+                    {formatCurrency(
+                      selected.net ?? selected.netPayable
+                    )}
+                  </strong>
+                </div>
               </div>
 
               <Form.Group className="mb-3">
-                <Form.Label className="small fw-semibold text-secondary">Payment Method *</Form.Label>
-                <Form.Select value={method} onChange={(e) => setMethod(e.target.value)} disabled={releasing}>
-                  {PAYMENT_METHODS.map((m) => (<option key={m} value={m}>{m}</option>))}
+                <Form.Label className="small fw-semibold text-secondary">
+                  Payment Method *
+                </Form.Label>
+
+                <Form.Select
+                  value={method}
+                  onChange={(e) => setMethod(e.target.value)}
+                  disabled={releasing}
+                >
+                  {PAYMENT_METHODS.map((paymentMethod) => (
+                    <option
+                      key={paymentMethod}
+                      value={paymentMethod}
+                    >
+                      {paymentMethod}
+                    </option>
+                  ))}
                 </Form.Select>
               </Form.Group>
 
               {method !== 'M-Pesa' && (
                 <Form.Group>
-                  <Form.Label className="small fw-semibold text-secondary">Reference Number *</Form.Label>
-                  <Form.Control type="text" placeholder={method === 'Bank Transfer' ? 'e.g., TRF-2026-04812' : 'e.g., Cash voucher #'} value={reference} onChange={(e) => setReference(e.target.value)} disabled={releasing} />
+                  <Form.Label className="small fw-semibold text-secondary">
+                    Reference Number *
+                  </Form.Label>
+
+                  <Form.Control
+                    type="text"
+                    placeholder={
+                      method === 'Bank Transfer'
+                        ? 'e.g., TRF-2026-04812'
+                        : 'e.g., Cash voucher #'
+                    }
+                    value={reference}
+                    onChange={(e) => setReference(e.target.value)}
+                    disabled={releasing}
+                  />
                 </Form.Group>
               )}
 
               {method === 'M-Pesa' ? (
-                <Alert variant="warning" className="small border mt-3 mb-0">
-                  <i className="bi bi-info-circle me-1"></i>
-                  Safaricom will send an STK push (or B2C prompt) to the farmer. The payment will show as <strong>Pending</strong> until the callback is received.
+                <Alert
+                  variant="warning"
+                  className="small border mt-3 mb-0"
+                >
+                  <i className="bi bi-info-circle me-1" />
+
+                  The cooperative will initiate an{' '}
+                  <strong>M-Pesa B2C payout</strong> to the
+                  farmer's registered M-Pesa number.
+
+                  The payment will remain{' '}
+                  <strong>Pending</strong> until Safaricom
+                  confirms the transaction through its callback.
+
+                  <div className="mt-2">
+                    <strong>Note:</strong> This is a farmer payout,
+                    not an STK Push request.
+                  </div>
                 </Alert>
               ) : (
-                <Alert variant="light" className="small border mt-3 mb-0">
-                  <i className="bi bi-info-circle me-1"></i>
-                  This will record a <strong>Completed Payment</strong> immediately.
+                <Alert
+                  variant="light"
+                  className="small border mt-3 mb-0"
+                >
+                  <i className="bi bi-info-circle me-1" />
+
+                  This will record a{' '}
+                  <strong>Completed Payment</strong> immediately.
+                  Verify the transfer or cash handover before
+                  confirming.
                 </Alert>
               )}
             </>
           )}
         </Modal.Body>
+
         <Modal.Footer>
-          <Button variant="outline-secondary" size="sm" onClick={closeModal} disabled={releasing}>Cancel</Button>
-          <Button variant="success" size="sm" onClick={handleConfirmRelease} disabled={releasing}>
-            {releasing ? <><Spinner as="span" animation="border" size="sm" className="me-2" />Processing...</> : <><i className="bi bi-check2-circle me-1"></i>Confirm Release</>}
+          <Button
+            variant="outline-secondary"
+            size="sm"
+            onClick={closeModal}
+            disabled={releasing}
+          >
+            Cancel
+          </Button>
+
+          <Button
+            variant="success"
+            size="sm"
+            onClick={handleConfirmRelease}
+            disabled={releasing}
+          >
+            {releasing ? (
+              <>
+                <Spinner
+                  as="span"
+                  animation="border"
+                  size="sm"
+                  className="me-2"
+                />
+                Processing...
+              </>
+            ) : (
+              <>
+                <i className="bi bi-check2-circle me-1" />
+                Confirm Release
+              </>
+            )}
           </Button>
         </Modal.Footer>
       </Modal>
 
-      {/* Voucher Modal */}
-      <PaymentVoucherModal show={showVoucher} onHide={() => setShowVoucher(false)} payment={voucherPayment} />
+      {/* ======================================
+          PAYMENT VOUCHER MODAL
+      ====================================== */}
+
+      <PaymentVoucherModal
+        show={showVoucher}
+        onHide={() => setShowVoucher(false)}
+        payment={voucherPayment}
+      />
     </Container>
   );
 };
