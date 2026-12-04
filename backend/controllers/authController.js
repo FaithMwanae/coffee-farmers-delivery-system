@@ -1,3 +1,4 @@
+
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import pool from '../config/pool.js';
@@ -6,8 +7,9 @@ import { sendEmail } from '../config/email.js';
 import { validateStrongPassword } from '../utils/passwordValidator.js';
 
 // ============================================
-// HELPERS — Map DB row → API shape
+// HELPERS — MAP DATABASE ROWS
 // ============================================
+
 const mapFarmer = (f) => ({
   id: f.id,
   userId: f.user_id,
@@ -30,208 +32,566 @@ const mapUser = (u) => ({
 });
 
 // ============================================
-// HELPERS — Password verification
+// HELPERS — PASSWORD VERIFICATION
 // ============================================
+
 const verifyPassword = async (inputPassword, storedPassword) => {
   if (!storedPassword) return false;
 
-  if (typeof storedPassword === 'string' && /^\$2[aby]\$/.test(storedPassword)) {
+  if (
+    typeof storedPassword === 'string' &&
+    /^\$2[aby]\$/.test(storedPassword)
+  ) {
     try {
       return await bcrypt.compare(inputPassword, storedPassword);
-    } catch (e) {
-      console.error('bcrypt compare error:', e.message);
+    } catch (error) {
+      console.error('Bcrypt compare error:', error.message);
       return false;
     }
   }
 
+  // Legacy plaintext password compatibility.
   return inputPassword === storedPassword;
 };
 
 // ============================================
-// HELPER — Check if maintenance mode is active
+// HELPERS — HTML ESCAPING
 // ============================================
+
+const escapeHtml = (value = '') => {
+  return String(value).replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[char]);
+};
+
+// ============================================
+// HELPERS — MAINTENANCE MODE
+// ============================================
+
 const isMaintenanceActive = async () => {
   try {
-    const r = await pool.query(
-      'SELECT maintenance_mode, maintenance_start, maintenance_end FROM settings LIMIT 1'
+    const result = await pool.query(
+      `SELECT maintenance_mode, maintenance_start, maintenance_end
+       FROM settings
+       LIMIT 1`
     );
-    if (r.rows.length === 0) return { active: false };
-    const s = r.rows[0];
-    let active = Boolean(s.maintenance_mode);
-    if (s.maintenance_start && s.maintenance_end) {
-      const now = new Date();
-      if (now >= new Date(s.maintenance_start) && now <= new Date(s.maintenance_end)) active = true;
+
+    if (result.rows.length === 0) {
+      return { active: false };
     }
-    return { active, settings: s };
-  } catch (e) {
-    console.error('Maintenance check error:', e.message);
+
+    const settings = result.rows[0];
+    let active = Boolean(settings.maintenance_mode);
+
+    if (settings.maintenance_start && settings.maintenance_end) {
+      const now = new Date();
+
+      if (
+        now >= new Date(settings.maintenance_start) &&
+        now <= new Date(settings.maintenance_end)
+      ) {
+        active = true;
+      }
+    }
+
+    return { active, settings };
+  } catch (error) {
+    console.error('Maintenance check error:', error.message);
     return { active: false };
+  }
+};
+
+// ============================================
+// HELPERS — GENERATE SECURE OTP
+// ============================================
+
+const generateResetCode = () => {
+  return crypto.randomInt(100000, 1000000).toString();
+};
+
+// ============================================
+// HELPERS — PASSWORD RESET EMAIL TEMPLATE
+// ============================================
+
+const createPasswordResetEmail = (user, code) => {
+  const safeName = escapeHtml(user.name);
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+    <body style="margin:0;padding:20px;background:#f4f7f4;font-family:Arial,sans-serif;">
+
+      <div style="max-width:600px;margin:auto;background:#ffffff;border-radius:10px;padding:30px;border:1px solid #e5e7eb;">
+
+        <div style="text-align:center;padding-bottom:20px;border-bottom:2px solid #1a4d2e;">
+
+          <h1 style="color:#1a4d2e;letter-spacing:3px;margin:0;">
+            KALILUNI
+          </h1>
+
+          <p style="color:#c8952b;font-size:11px;letter-spacing:2px;">
+            COFFEE MANAGEMENT SYSTEM
+          </p>
+
+        </div>
+
+        <div style="padding-top:20px;">
+
+          <h2 style="color:#1a4d2e;">Password Reset Request</h2>
+
+          <p>Hello <strong>${safeName}</strong>,</p>
+
+          <p>
+            We received a request to reset your Kaliluni account password.
+            Use the verification code below:
+          </p>
+
+          <div style="text-align:center;margin:35px 0;">
+
+            <div style="display:inline-block;padding:20px 35px;background:#f0f4f1;border:2px dashed #1a4d2e;border-radius:8px;">
+
+              <span style="font-size:34px;font-weight:bold;letter-spacing:8px;color:#1a4d2e;font-family:monospace;">
+                ${code}
+              </span>
+
+            </div>
+
+          </div>
+
+          <p style="color:#6b7280;font-size:14px;">
+            This verification code expires in
+            <strong>10 minutes</strong>.
+          </p>
+
+          <p style="color:#6b7280;font-size:14px;">
+            If you did not request a password reset, please ignore this email.
+            Your password will remain unchanged.
+          </p>
+
+        </div>
+
+        <hr style="border:none;border-top:1px solid #e5e7eb;margin:25px 0;"/>
+
+        <div style="text-align:center;">
+
+          <p style="font-size:12px;color:#9ca3af;">
+            Kaliluni Farmers Co-operative Society
+          </p>
+
+          <p style="font-size:11px;color:#9ca3af;">
+            Automated notification. Please do not reply.
+          </p>
+
+        </div>
+
+      </div>
+
+    </body>
+    </html>
+  `;
+
+  const text = `
+Hello ${user.name},
+
+We received a request to reset your Kaliluni account password.
+
+Your verification code is: ${code}
+
+This code expires in 10 minutes.
+
+If you did not request this reset, please ignore this email.
+
+Kaliluni Farmers Co-operative Society.
+  `;
+
+  return {
+    html,
+    text,
+    subject: 'Kaliluni - Password Reset Verification Code',
+  };
+};
+
+// ============================================
+// HELPERS — SEND PASSWORD RESET CODE
+// ============================================
+
+const sendPasswordResetCode = async (user) => {
+  const cleanEmail = user.email.toLowerCase().trim();
+
+  const code = generateResetCode();
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    // Invalidate previous codes
+    await client.query(
+      `UPDATE password_resets
+       SET used = TRUE
+       WHERE LOWER(email) = $1
+         AND used = FALSE`,
+      [cleanEmail]
+    );
+
+    // Insert new reset code
+    await client.query(
+      `INSERT INTO password_resets
+        (email, code, token, expires_at, used)
+       VALUES ($1, $2, $3, $4, FALSE)`,
+      [cleanEmail, code, token, expiresAt]
+    );
+
+    await client.query('COMMIT');
+
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  // Send through Brevo HTTP API
+  try {
+    const emailContent = createPasswordResetEmail(user, code);
+
+    const result = await sendEmail({
+      to: cleanEmail,
+      subject: emailContent.subject,
+      html: emailContent.html,
+      text: emailContent.text,
+    });
+
+    if (!result || !result.success) {
+      throw new Error(
+        result?.reason || 'Brevo email submission failed'
+      );
+    }
+
+    console.log(
+      `✅ Password reset email submitted to Brevo: ${cleanEmail}`
+    );
+
+    return code;
+
+  } catch (error) {
+
+    // Invalidate code if email submission fails
+    await pool.query(
+      `UPDATE password_resets
+       SET used = TRUE
+       WHERE LOWER(email) = $1
+         AND code = $2`,
+      [cleanEmail, code]
+    );
+
+    console.error('Brevo password email error:', error.message);
+
+    throw error;
   }
 };
 
 // ============================================
 // POST /api/auth/login
 // ============================================
+
 export const login = async (req, res) => {
   const { email, password } = req.body;
-  console.log('🔍 LOGIN ATTEMPT:', email);
 
   if (!email || !password) {
-    return res.status(400).json({ message: 'Email and password are required.' });
+    return res.status(400).json({
+      message: 'Email and password are required.',
+    });
   }
+
+  console.log('🔍 LOGIN ATTEMPT:', email);
 
   try {
     const cleanEmail = email.toLowerCase().trim();
-    const r = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1', [cleanEmail]);
 
-    if (r.rows.length === 0) {
-      console.log('❌ USER NOT FOUND:', cleanEmail);
-      return res.status(401).json({ message: 'Invalid email or password.' });
+    const result = await pool.query(
+      `SELECT *
+       FROM users
+       WHERE LOWER(email) = $1`,
+      [cleanEmail]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(401).json({
+        message: 'Invalid email or password.',
+      });
     }
 
-    const user = r.rows[0];
-    console.log(`🔍 USER FOUND: ${user.name} (${user.role})`);
+    const user = result.rows[0];
 
     if (user.status !== 'Active') {
-      return res.status(403).json({ message: 'Account is deactivated. Contact admin.' });
+      return res.status(403).json({
+        message: 'Account is deactivated. Contact admin.',
+      });
     }
 
     const isMatch = await verifyPassword(password, user.password);
+
     if (!isMatch) {
-      console.log('❌ Password mismatch');
-      return res.status(401).json({ message: 'Invalid email or password.' });
+      return res.status(401).json({
+        message: 'Invalid email or password.',
+      });
     }
 
-    // MAINTENANCE MODE CHECK
+    // Maintenance mode
     const maintenance = await isMaintenanceActive();
-    if (maintenance.active && !['admin', 'ceo'].includes(user.role)) {
+
+    if (
+      maintenance.active &&
+      !['admin', 'ceo'].includes(user.role)
+    ) {
       return res.status(503).json({
         message: 'System is currently under maintenance. Only administrators can log in.',
         maintenance: true,
       });
     }
 
-    try {
-      await pool.query('UPDATE users SET last_login = NOW() WHERE id = $1', [user.id]);
-    } catch (e) { /* non-blocking */ }
-
-    const token = generateToken({
-      id: user.id, email: user.email, role: user.role, name: user.name,
-    });
-
-    let profile = null;
-    const f = await pool.query('SELECT * FROM farmers WHERE user_id = $1', [user.id]);
-    if (f.rows.length > 0) profile = mapFarmer(f.rows[0]);
-
+    // Update last login
     try {
       await pool.query(
-        `INSERT INTO audit_logs (user_name, role, action, details, ip) VALUES ($1, $2, 'LOGIN', 'Successful login', $3)`,
-        [user.name, user.role, req.ip || '127.0.0.1']
+        `UPDATE users
+         SET last_login = NOW()
+         WHERE id = $1`,
+        [user.id]
       );
-    } catch (e) { /* non-blocking */ }
+    } catch (error) {
+      console.error('Last login update failed:', error.message);
+    }
+
+    // Generate authentication token
+    const token = generateToken({
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      name: user.name,
+    });
+
+    // Farmer profile
+    let profile = null;
+
+    const farmerResult = await pool.query(
+      `SELECT *
+       FROM farmers
+       WHERE user_id = $1`,
+      [user.id]
+    );
+
+    if (farmerResult.rows.length > 0) {
+      profile = mapFarmer(farmerResult.rows[0]);
+    }
+
+    // Audit log
+    try {
+      await pool.query(
+        `INSERT INTO audit_logs
+          (user_name, role, action, details, ip)
+         VALUES ($1, $2, 'LOGIN', 'Successful login', $3)`,
+        [
+          user.name,
+          user.role,
+          req.ip || '127.0.0.1',
+        ]
+      );
+    } catch (error) {
+      console.error('Login audit log failed:', error.message);
+    }
 
     return res.status(200).json({
       success: true,
       token,
-      user: { ...mapUser(user), profile },
+      user: {
+        ...mapUser(user),
+        profile,
+      },
     });
+
   } catch (error) {
     console.error('Login error:', error);
-    return res.status(500).json({ message: 'Server error during login.' });
+
+    return res.status(500).json({
+      message: 'Server error during login.',
+    });
   }
 };
 
 // ============================================
-// GET /api/auth/maintenance-status (PUBLIC)
+// GET /api/auth/maintenance-status
 // ============================================
+
 export const getMaintenanceStatus = async (req, res) => {
   try {
-    const r = await pool.query(
-      `SELECT maintenance_mode, maintenance_message, maintenance_start, maintenance_end FROM settings LIMIT 1`
+    const result = await pool.query(
+      `SELECT
+        maintenance_mode,
+        maintenance_message,
+        maintenance_start,
+        maintenance_end
+       FROM settings
+       LIMIT 1`
     );
-    if (r.rows.length === 0) return res.json({ active: false });
-    
-    const s = r.rows[0];
-    const now = new Date();
-    let active = Boolean(s.maintenance_mode);
 
-    if (s.maintenance_start && s.maintenance_end) {
-      if (now >= new Date(s.maintenance_start) && now <= new Date(s.maintenance_end)) active = true;
+    if (result.rows.length === 0) {
+      return res.json({ active: false });
     }
 
-    res.json({
+    const settings = result.rows[0];
+    const now = new Date();
+
+    let active = Boolean(settings.maintenance_mode);
+
+    if (
+      settings.maintenance_start &&
+      settings.maintenance_end
+    ) {
+      if (
+        now >= new Date(settings.maintenance_start) &&
+        now <= new Date(settings.maintenance_end)
+      ) {
+        active = true;
+      }
+    }
+
+    return res.json({
       active,
-      message: s.maintenance_message || 'We are currently performing scheduled maintenance.',
-      start: s.maintenance_start,
-      end: s.maintenance_end,
+      message:
+        settings.maintenance_message ||
+        'We are currently performing scheduled maintenance.',
+      start: settings.maintenance_start,
+      end: settings.maintenance_end,
     });
+
   } catch (error) {
-    res.json({ active: false });
+    console.error('Maintenance status error:', error.message);
+
+    return res.json({ active: false });
   }
 };
 
 // ============================================
 // POST /api/auth/register
 // ============================================
-export const register = async (req, res) => {
-  const { name, email, phone, location, coffeeTrees, password } = req.body;
-  console.log('📝 REGISTER ATTEMPT:', email);
 
-  const maintenance = await isMaintenanceActive();
-  if (maintenance.active) {
-    return res.status(503).json({ message: 'Registration is temporarily disabled during maintenance.' });
-  }
+export const register = async (req, res) => {
+  const {
+    name,
+    email,
+    phone,
+    location,
+    coffeeTrees,
+    password,
+  } = req.body;
 
   if (!name || !email || !phone || !location || !password) {
-    return res.status(400).json({ message: 'Name, email, phone, location, and password are required.' });
+    return res.status(400).json({
+      message: 'Name, email, phone, location, and password are required.',
+    });
+  }
+
+  const maintenance = await isMaintenanceActive();
+
+  if (maintenance.active) {
+    return res.status(503).json({
+      message: 'Registration is temporarily disabled during maintenance.',
+    });
   }
 
   const numTrees = Number(coffeeTrees);
-  if (isNaN(numTrees) || !Number.isInteger(numTrees) || numTrees <= 0) {
-    return res.status(400).json({ message: 'Number of coffee trees must be a positive integer.' });
+
+  if (
+    !Number.isInteger(numTrees) ||
+    numTrees <= 0
+  ) {
+    return res.status(400).json({
+      message: 'Number of coffee trees must be a positive integer.',
+    });
   }
 
   const passCheck = validateStrongPassword(password);
+
   if (!passCheck.isValid) {
-    return res.status(400).json({ message: passCheck.message, details: passCheck.errors });
+    return res.status(400).json({
+      message: passCheck.message,
+      details: passCheck.errors,
+    });
   }
 
   const cleanEmail = email.toLowerCase().trim();
   const cleanName = name.trim();
 
   const client = await pool.connect();
+
+  let transactionStarted = false;
+
   try {
     await client.query('BEGIN');
+    transactionStarted = true;
 
-    const exists = await client.query('SELECT id FROM users WHERE LOWER(email) = $1', [cleanEmail]);
+    const exists = await client.query(
+      `SELECT id
+       FROM users
+       WHERE LOWER(email) = $1`,
+      [cleanEmail]
+    );
+
     if (exists.rows.length > 0) {
       await client.query('ROLLBACK');
-      return res.status(409).json({ message: 'Email already registered.' });
+      transactionStarted = false;
+
+      return res.status(409).json({
+        message: 'Email already registered.',
+      });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    const userRes = await client.query(
-      `INSERT INTO users (name, email, password, role, status)
-       VALUES ($1, $2, $3, 'farmer', 'Active') RETURNING id, name, email, role, status`,
+    const userResult = await client.query(
+      `INSERT INTO users
+        (name, email, password, role, status)
+       VALUES ($1, $2, $3, 'farmer', 'Active')
+       RETURNING id, name, email, role, status`,
       [cleanName, cleanEmail, hashedPassword]
     );
-    const user = userRes.rows[0];
 
-    // ⭐ FIXED RACE CONDITION: Base memberNo on user.id instead of COUNT(*)
-    // If user.id is 15, memberNo becomes KFCS-00115
-    const memberNo = `KFCS-${String(100 + user.id).padStart(5, '0')}`;
+    const user = userResult.rows[0];
 
-    const farmerRes = await client.query(
-      `INSERT INTO farmers (user_id, member_no, name, phone, location, coffee_trees, total_delivered, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 0, 'Active') RETURNING *`,
-      [user.id, memberNo, cleanName, phone.trim(), location.trim(), numTrees]
+    const memberNo =
+      `KFCS-${String(100 + Number(user.id)).padStart(5, '0')}`;
+
+    const farmerResult = await client.query(
+      `INSERT INTO farmers
+        (user_id, member_no, name, phone, location,
+         coffee_trees, total_delivered, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 0, 'Active')
+       RETURNING *`,
+      [
+        user.id,
+        memberNo,
+        cleanName,
+        phone.trim(),
+        location.trim(),
+        numTrees,
+      ]
     );
-    const farmer = farmerRes.rows[0];
+
+    const farmer = farmerResult.rows[0];
 
     await client.query('COMMIT');
+    transactionStarted = false;
 
-    console.log(`✅ NEW FARMER: ${cleanName} | ${cleanEmail} | ${memberNo}`);
+    console.log(
+      `✅ NEW FARMER: ${cleanName} | ${cleanEmail} | ${memberNo}`
+    );
 
     return res.status(201).json({
       success: true,
@@ -239,10 +599,18 @@ export const register = async (req, res) => {
       user: mapUser(user),
       profile: mapFarmer(farmer),
     });
+
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (transactionStarted) {
+      await client.query('ROLLBACK');
+    }
+
     console.error('Register error:', error);
-    return res.status(500).json({ message: 'Server error during registration.' });
+
+    return res.status(500).json({
+      message: 'Server error during registration.',
+    });
+
   } finally {
     client.release();
   }
@@ -251,189 +619,501 @@ export const register = async (req, res) => {
 // ============================================
 // GET /api/auth/me
 // ============================================
+
 export const getCurrentUser = async (req, res) => {
   try {
-    const r = await pool.query('SELECT id, name, email, role, status FROM users WHERE id = $1', [req.user.id]);
-    if (r.rows.length === 0) return res.status(404).json({ message: 'User not found.' });
-    
-    const user = r.rows[0];
-    let profile = null;
-    const f = await pool.query('SELECT * FROM farmers WHERE user_id = $1', [user.id]);
-    if (f.rows.length > 0) profile = mapFarmer(f.rows[0]);
+    const result = await pool.query(
+      `SELECT id, name, email, role, status
+       FROM users
+       WHERE id = $1`,
+      [req.user.id]
+    );
 
-    res.json({ ...mapUser(user), profile });
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        message: 'User not found.',
+      });
+    }
+
+    const user = result.rows[0];
+
+    let profile = null;
+
+    const farmerResult = await pool.query(
+      `SELECT *
+       FROM farmers
+       WHERE user_id = $1`,
+      [user.id]
+    );
+
+    if (farmerResult.rows.length > 0) {
+      profile = mapFarmer(farmerResult.rows[0]);
+    }
+
+    return res.json({
+      ...mapUser(user),
+      profile,
+    });
+
   } catch (error) {
-    res.status(500).json({ message: 'Server error.' });
+    console.error('Get current user error:', error.message);
+
+    return res.status(500).json({
+      message: 'Server error.',
+    });
   }
 };
 
 // ============================================
 // POST /api/auth/forgot-password
 // ============================================
+
 export const forgotPassword = async (req, res) => {
   const { email } = req.body;
-  if (!email) return res.status(400).json({ message: 'Email is required.' });
+
+  if (!email || typeof email !== 'string') {
+    return res.status(400).json({
+      success: false,
+      message: 'Email is required.',
+    });
+  }
 
   const cleanEmail = email.toLowerCase().trim();
-  let generatedCode = null;
 
   try {
-    const r = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1', [cleanEmail]);
+    const result = await pool.query(
+      `SELECT id, name, email
+       FROM users
+       WHERE LOWER(email) = $1`,
+      [cleanEmail]
+    );
 
-    if (r.rows.length > 0) {
-      const user = r.rows[0];
-      generatedCode = String(Math.floor(100000 + Math.random() * 900000));
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-      await pool.query('UPDATE password_resets SET used = TRUE WHERE LOWER(email) = $1 AND used = FALSE', [cleanEmail]);
-      
-      const uniqueToken = crypto.randomBytes(16).toString('hex');
-      await pool.query(
-        `INSERT INTO password_resets (email, code, token, expires_at, used) VALUES ($1, $2, $3, $4, FALSE)`,
-        [cleanEmail, generatedCode, uniqueToken, expiresAt]
-      );
-
-      const html = `
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 8px;">
-          <div style="text-align: center; padding-bottom: 16px; border-bottom: 2px solid #1a4d2e;">
-            <h2 style="color: #1a4d2e; margin: 0; letter-spacing: 2px;">KALILUNI</h2>
-            <p style="color: #c8952b; margin: 4px 0 0; font-size: 11px; letter-spacing: 2px;">COFFEE MANAGEMENT SYSTEM</p>
-          </div>
-          <p style="margin-top: 24px;">Hello <strong>${user.name}</strong>,</p>
-          <p>Use this verification code to reset your password:</p>
-          <div style="text-align: center; margin: 30px 0;">
-            <div style="display: inline-block; padding: 18px 40px; background: #f0f4f1; border: 2px dashed #1a4d2e; border-radius: 8px;">
-              <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #1a4d2e; font-family: 'Courier New', monospace;">${generatedCode}</span>
-            </div>
-          </div>
-          <p style="font-size: 14px; color: #6b7280;">⏰ This code expires in <strong>10 minutes</strong>.</p>
-          <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
-          <p style="font-size: 12px; color: #9ca3af; text-align: center;">Kaliluni Farmers Co-operative Society<br />This is an automated message. Do not reply.</p>
-        </div>
-      `;
-
+    if (result.rows.length > 0) {
       try {
-        await sendEmail({ to: user.email, subject: 'Kaliluni — Password Reset Verification Code', html });
-      } catch (err) {
-        console.error('Email send failed:', err.message);
+        const code = await sendPasswordResetCode(
+          result.rows[0]
+        );
+
+        console.log(`📧 Reset code submitted for ${cleanEmail}`);
+
+        return res.json({
+          success: true,
+          message: 'If that email exists, a verification code has been sent.',
+          ...(process.env.NODE_ENV === 'development'
+            ? { devCode: code }
+            : {}),
+        });
+
+      } catch (emailError) {
+        console.error(
+          'Forgot password email error:',
+          emailError.message
+        );
       }
     }
 
-    const response = { success: true, message: 'If that email exists, a 6-digit code has been sent.' };
-    if (process.env.NODE_ENV === 'development' && generatedCode) {
-      response.devCode = generatedCode;
-    }
-    return res.json(response);
+    // Prevent account enumeration
+    return res.json({
+      success: true,
+      message: 'If that email exists, a verification code has been sent.',
+    });
+
   } catch (error) {
-    return res.status(500).json({ message: 'Server error.' });
+    console.error('Forgot password error:', error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to process your request. Please try again.',
+    });
+  }
+};
+
+// ============================================
+// POST /api/auth/resend-reset-code
+// ============================================
+
+export const resendResetCode = async (req, res) => {
+  const { email } = req.body;
+
+  if (!email || typeof email !== 'string') {
+    return res.status(400).json({
+      success: false,
+      message: 'Email is required.',
+    });
+  }
+
+  const cleanEmail = email.toLowerCase().trim();
+
+  try {
+    const result = await pool.query(
+      `SELECT id, name, email
+       FROM users
+       WHERE LOWER(email) = $1`,
+      [cleanEmail]
+    );
+
+    if (result.rows.length > 0) {
+      try {
+        const code = await sendPasswordResetCode(
+          result.rows[0]
+        );
+
+        console.log(`📧 New reset code submitted for ${cleanEmail}`);
+
+        return res.json({
+          success: true,
+          message: 'If that email exists, a new verification code has been sent.',
+          ...(process.env.NODE_ENV === 'development'
+            ? { devCode: code }
+            : {}),
+        });
+
+      } catch (emailError) {
+        console.error(
+          'Resend reset code error:',
+          emailError.message
+        );
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: 'If that email exists, a new verification code has been sent.',
+    });
+
+  } catch (error) {
+    console.error('Resend reset code error:', error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to process your request.',
+    });
   }
 };
 
 // ============================================
 // POST /api/auth/verify-reset-code
 // ============================================
+
 export const verifyResetCode = async (req, res) => {
   const { email, code } = req.body;
-  if (!email || !code) return res.status(400).json({ valid: false, message: 'Email and code are required.' });
+
+  if (!email || !code) {
+    return res.status(400).json({
+      valid: false,
+      message: 'Email and code are required.',
+    });
+  }
 
   const cleanEmail = email.toLowerCase().trim();
+  const cleanCode = String(code).trim();
+
   try {
-    const r = await pool.query(
-      `SELECT * FROM password_resets WHERE LOWER(email) = $1 AND code = $2 AND used = FALSE AND expires_at > NOW() ORDER BY id DESC LIMIT 1`,
-      [cleanEmail, code]
+    const result = await pool.query(
+      `SELECT id
+       FROM password_resets
+       WHERE LOWER(email) = $1
+         AND code = $2
+         AND used = FALSE
+         AND expires_at > NOW()
+       ORDER BY id DESC
+       LIMIT 1`,
+      [cleanEmail, cleanCode]
     );
-    if (r.rows.length === 0) return res.json({ valid: false, message: 'Invalid or expired code.' });
-    
-    const user = await pool.query('SELECT name FROM users WHERE LOWER(email) = $1', [cleanEmail]);
-    return res.json({ valid: true, email: cleanEmail, name: user.rows[0]?.name || 'User' });
+
+    if (result.rows.length === 0) {
+      return res.status(400).json({
+        valid: false,
+        message: 'Invalid or expired verification code.',
+      });
+    }
+
+    const userResult = await pool.query(
+      `SELECT name
+       FROM users
+       WHERE LOWER(email) = $1`,
+      [cleanEmail]
+    );
+
+    if (userResult.rows.length === 0) {
+      return res.status(400).json({
+        valid: false,
+        message: 'Invalid verification request.',
+      });
+    }
+
+    return res.json({
+      valid: true,
+      email: cleanEmail,
+      name: userResult.rows[0].name,
+      message: 'Verification code accepted.',
+    });
+
   } catch (error) {
-    return res.status(500).json({ valid: false, message: 'Server error.' });
+    console.error('Verify reset code error:', error.message);
+
+    return res.status(500).json({
+      valid: false,
+      message: 'Unable to verify code.',
+    });
   }
 };
 
 // ============================================
 // POST /api/auth/reset-password
 // ============================================
+
 export const resetPassword = async (req, res) => {
-  const { email, code, password, confirmPassword } = req.body;
-  if (!email || !code || !password || !confirmPassword) return res.status(400).json({ message: 'All fields are required.' });
-  if (password !== confirmPassword) return res.status(400).json({ message: 'Passwords do not match.' });
+  const {
+    email,
+    code,
+    password,
+    confirmPassword,
+  } = req.body;
+
+  if (!email || !code || !password || !confirmPassword) {
+    return res.status(400).json({
+      message: 'All fields are required.',
+    });
+  }
+
+  if (password !== confirmPassword) {
+    return res.status(400).json({
+      message: 'Passwords do not match.',
+    });
+  }
 
   const passCheck = validateStrongPassword(password);
-  if (!passCheck.isValid) return res.status(400).json({ message: passCheck.message, details: passCheck.errors });
+
+  if (!passCheck.isValid) {
+    return res.status(400).json({
+      message: passCheck.message,
+      details: passCheck.errors,
+    });
+  }
 
   const cleanEmail = email.toLowerCase().trim();
+  const cleanCode = String(code).trim();
+
   const client = await pool.connect();
+
+  let transactionStarted = false;
 
   try {
     await client.query('BEGIN');
-    const r = await client.query(
-      `SELECT * FROM password_resets WHERE LOWER(email) = $1 AND code = $2 AND used = FALSE AND expires_at > NOW() ORDER BY id DESC LIMIT 1`,
-      [cleanEmail, code]
+    transactionStarted = true;
+
+    // Lock the valid reset record to prevent simultaneous reuse
+    const resetResult = await client.query(
+      `SELECT *
+       FROM password_resets
+       WHERE LOWER(email) = $1
+         AND code = $2
+         AND used = FALSE
+         AND expires_at > NOW()
+       ORDER BY id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [cleanEmail, cleanCode]
     );
-    if (r.rows.length === 0) {
+
+    if (resetResult.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ message: 'Invalid or expired code.' });
+      transactionStarted = false;
+
+      return res.status(400).json({
+        message: 'Invalid or expired verification code.',
+      });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const u = await client.query(
-      `UPDATE users SET password = $1 WHERE LOWER(email) = $2 RETURNING id, name, role, email`,
-      [hashedPassword, cleanEmail]
+    // Find user
+    const userResult = await client.query(
+      `SELECT id, name, email, role
+       FROM users
+       WHERE LOWER(email) = $1
+       FOR UPDATE`,
+      [cleanEmail]
     );
 
-    await client.query('UPDATE password_resets SET used = TRUE WHERE LOWER(email) = $1', [cleanEmail]);
+    if (userResult.rows.length === 0) {
+      await client.query('ROLLBACK');
+      transactionStarted = false;
+
+      return res.status(400).json({
+        message: 'User account not found.',
+      });
+    }
+
+    const user = userResult.rows[0];
+
+    // Hash new password
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    // Update password
     await client.query(
-      `INSERT INTO audit_logs (user_name, role, action, details, ip) VALUES ($1, $2, 'PASSWORD_RESET', 'Password reset via email code', $3)`,
-      [u.rows[0].name, u.rows[0].role, req.ip || '127.0.0.1']
+      `UPDATE users
+       SET password = $1
+       WHERE id = $2`,
+      [hashedPassword, user.id]
+    );
+
+    // Invalidate all reset codes for this email
+    await client.query(
+      `UPDATE password_resets
+       SET used = TRUE
+       WHERE LOWER(email) = $1
+         AND used = FALSE`,
+      [cleanEmail]
+    );
+
+    // Audit log
+    await client.query(
+      `INSERT INTO audit_logs
+        (user_name, role, action, details, ip)
+       VALUES ($1, $2, 'PASSWORD_RESET',
+               'Password reset via email verification code', $3)`,
+      [
+        user.name,
+        user.role,
+        req.ip || '127.0.0.1',
+      ]
     );
 
     await client.query('COMMIT');
-    return res.json({ success: true, message: 'Password reset successful. Please sign in.' });
+    transactionStarted = false;
+
+    console.log(`✅ Password reset successful for ${cleanEmail}`);
+
+    return res.json({
+      success: true,
+      message: 'Password reset successful. Please sign in.',
+    });
+
   } catch (error) {
-    await client.query('ROLLBACK');
-    return res.status(500).json({ message: 'Server error.' });
+    if (transactionStarted) {
+      await client.query('ROLLBACK');
+    }
+
+    console.error('Reset password error:', error.message);
+
+    return res.status(500).json({
+      message: 'Unable to reset password. Please try again.',
+    });
+
   } finally {
     client.release();
   }
 };
 
 // ============================================
-// GET /api/auth/reset-link/:token (legacy)
+// GET /api/auth/reset-link/:token
+// LEGACY RESET LINK
 // ============================================
+
 export const handleResetLink = async (req, res) => {
-  const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+  const frontendUrl =
+    process.env.FRONTEND_URL || 'http://localhost:5173';
+
   return res.redirect(`${frontendUrl}/forgot-password`);
 };
 
 // ============================================
 // POST /api/auth/change-password
+// AUTHENTICATED USERS
 // ============================================
+
 export const changePassword = async (req, res) => {
-  const { currentPassword, newPassword, confirmPassword } = req.body;
-  if (!currentPassword || !newPassword) return res.status(400).json({ message: 'Current and new password are required.' });
-  if (confirmPassword && newPassword !== confirmPassword) return res.status(400).json({ message: 'New passwords do not match.' });
+  const {
+    currentPassword,
+    newPassword,
+    confirmPassword,
+  } = req.body;
+
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({
+      message: 'Current and new passwords are required.',
+    });
+  }
+
+  if (
+    confirmPassword &&
+    newPassword !== confirmPassword
+  ) {
+    return res.status(400).json({
+      message: 'New passwords do not match.',
+    });
+  }
 
   const passCheck = validateStrongPassword(newPassword);
-  if (!passCheck.isValid) return res.status(400).json({ message: passCheck.message, details: passCheck.errors });
+
+  if (!passCheck.isValid) {
+    return res.status(400).json({
+      message: passCheck.message,
+      details: passCheck.errors,
+    });
+  }
 
   try {
-    const r = await pool.query('SELECT * FROM users WHERE id = $1', [req.user.id]);
-    if (r.rows.length === 0) return res.status(404).json({ message: 'User not found.' });
-    const user = r.rows[0];
-
-    const isMatch = await verifyPassword(currentPassword, user.password);
-    if (!isMatch) return res.status(400).json({ message: 'Current password does not match.' });
-
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await pool.query('UPDATE users SET password = $1 WHERE id = $2', [hashedPassword, user.id]);
-    await pool.query(
-      `INSERT INTO audit_logs (user_name, role, action, details, ip) VALUES ($1, $2, 'PASSWORD_CHANGE', 'Password changed', $3)`,
-      [user.name, user.role, req.ip || '127.0.0.1']
+    const result = await pool.query(
+      `SELECT *
+       FROM users
+       WHERE id = $1`,
+      [req.user.id]
     );
 
-    res.json({ success: true, message: 'Password updated successfully!' });
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        message: 'User not found.',
+      });
+    }
+
+    const user = result.rows[0];
+
+    const isMatch = await verifyPassword(
+      currentPassword,
+      user.password
+    );
+
+    if (!isMatch) {
+      return res.status(400).json({
+        message: 'Current password does not match.',
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(
+      newPassword,
+      10
+    );
+
+    await pool.query(
+      `UPDATE users
+       SET password = $1
+       WHERE id = $2`,
+      [hashedPassword, user.id]
+    );
+
+    await pool.query(
+      `INSERT INTO audit_logs
+        (user_name, role, action, details, ip)
+       VALUES ($1, $2, 'PASSWORD_CHANGE',
+               'Password changed', $3)`,
+      [
+        user.name,
+        user.role,
+        req.ip || '127.0.0.1',
+      ]
+    );
+
+    return res.json({
+      success: true,
+      message: 'Password updated successfully!',
+    });
+
   } catch (error) {
-    res.status(500).json({ message: 'Server error.' });
+    console.error('Change password error:', error.message);
+
+    return res.status(500).json({
+      message: 'Unable to change password.',
+    });
   }
 };
