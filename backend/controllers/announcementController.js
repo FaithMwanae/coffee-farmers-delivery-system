@@ -4,6 +4,7 @@ import multer from 'multer';
 import { v2 as cloudinary } from 'cloudinary';
 import { CloudinaryStorage } from 'multer-storage-cloudinary';
 import { sendSMS } from '../services/smsService.js';
+import { sendEmail } from '../config/email.js';
 
 // ============================================
 // 1. CLOUDINARY CONFIGURATION
@@ -33,7 +34,7 @@ export const upload = multer({
 });
 
 // ============================================
-// 3. HELPER: CHECK SMS REQUEST
+// 3. HELPER: CHECK NOTIFICATION REQUEST
 // ============================================
 
 const shouldSendSMS = (value) => {
@@ -44,7 +45,164 @@ const shouldSendSMS = (value) => {
 };
 
 // ============================================
-// 4. HELPER: SEND ANNOUNCEMENT SMS
+// 4. HELPER: ESCAPE HTML
+// ============================================
+
+const escapeHTML = (value) => {
+  return String(value || '').replace(/[&<>"']/g, (char) => {
+    const entities = {
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    };
+
+    return entities[char];
+  });
+};
+
+// ============================================
+// 5. HELPER: SEND ANNOUNCEMENT EMAILS
+// ============================================
+
+const sendAnnouncementEmails = async (announcement) => {
+  const summary = {
+    requested: true,
+    eligible: 0,
+    submitted: 0,
+    failed: 0,
+    skipped: 0,
+  };
+
+  // Get farmers and their registered email addresses.
+  const farmersResult = await pool.query(
+    `SELECT
+       f.id AS farmer_id,
+       f.name,
+       u.email
+     FROM farmers f
+     INNER JOIN users u ON u.id = f.user_id
+     WHERE u.email IS NOT NULL
+       AND TRIM(u.email) <> ''
+     ORDER BY f.id`
+  );
+
+  const farmers = farmersResult.rows;
+
+  summary.eligible = farmers.length;
+
+  if (farmers.length === 0) {
+    return summary;
+  }
+
+  const title = String(announcement.title || '').trim();
+  const content = String(announcement.content || '').trim();
+
+  const safeTitle = escapeHTML(title);
+  const safeContent = escapeHTML(content).replace(/\n/g, '<br>');
+  const safeAuthor = escapeHTML(announcement.author || 'Kaliluni FCS');
+
+  const attachmentHTML = announcement.attachment_url
+    ? `<p>
+         <a href="${escapeHTML(announcement.attachment_url)}"
+            target="_blank"
+            rel="noopener noreferrer">
+           View announcement attachment
+         </a>
+       </p>`
+    : '';
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; color: #333;">
+      <div style="background-color: #166534; padding: 20px; text-align: center;">
+        <h2 style="color: white; margin: 0;">KaliluniFcs</h2>
+        <p style="color: white; margin-bottom: 0;">
+          Kaliluni Factory Co-operative Society
+        </p>
+      </div>
+
+      <div style="padding: 25px;">
+        <p>Dear Farmer,</p>
+
+        <h2 style="color: #166534;">${safeTitle}</h2>
+
+        <p style="line-height: 1.7;">${safeContent}</p>
+
+        ${attachmentHTML}
+
+        <p style="margin-top: 25px;">
+          Thank you,<br />
+          <strong>${safeAuthor}</strong><br />
+          Kaliluni Factory Co-operative Society
+        </p>
+      </div>
+
+      <div style="background-color: #f3f4f6; padding: 15px; text-align: center;">
+        <small>Official announcement from Kaliluni FCS.</small>
+      </div>
+    </div>
+  `;
+
+  const text = `
+KaliluniFcs
+Kaliluni Factory Co-operative Society
+
+Dear Farmer,
+
+${title}
+
+${content}
+
+${announcement.attachment_url
+    ? `View attachment: ${announcement.attachment_url}`
+    : ''}
+
+Thank you,
+${announcement.author || 'Kaliluni FCS'}
+Kaliluni Factory Co-operative Society
+  `;
+
+  // Send emails sequentially.
+  for (const farmer of farmers) {
+    try {
+      const result = await sendEmail({
+        to: farmer.email.trim(),
+        subject: `Kaliluni FCS Announcement: ${title}`,
+        html,
+        text,
+      });
+
+      if (result?.success) {
+        summary.submitted++;
+
+        console.log(
+          `Announcement email submitted for farmer ${farmer.farmer_id}`
+        );
+      } else {
+        summary.failed++;
+
+        console.error(
+          `Announcement email failed for farmer ${farmer.farmer_id}:`,
+          result?.reason || 'Unknown email error'
+        );
+      }
+
+    } catch (error) {
+      summary.failed++;
+
+      console.error(
+        `Announcement email error for farmer ${farmer.farmer_id}:`,
+        error.message
+      );
+    }
+  }
+
+  return summary;
+};
+
+// ============================================
+// 6. HELPER: SEND ANNOUNCEMENT SMS
 // ============================================
 
 const sendAnnouncementSMS = async (announcement) => {
@@ -56,7 +214,6 @@ const sendAnnouncementSMS = async (announcement) => {
     skippedDuplicates: 0,
   };
 
-  // Only farmers who have opted in are eligible.
   const farmersResult = await pool.query(
     `SELECT id, name, phone
      FROM farmers
@@ -69,16 +226,13 @@ const sendAnnouncementSMS = async (announcement) => {
   const farmers = farmersResult.rows;
   summary.eligible = farmers.length;
 
-  // No eligible farmers: do not send anything.
   if (farmers.length === 0) {
     return summary;
   }
 
-  // Prepare the announcement message.
   const title = String(announcement.title || '').trim();
   const content = String(announcement.content || '').trim();
 
-  // Send sequentially to avoid overwhelming the SMS provider.
   for (const farmer of farmers) {
     let logId = null;
 
@@ -86,8 +240,6 @@ const sendAnnouncementSMS = async (announcement) => {
       `Hello ${farmer.name}, Kaliluni FCS: ${title}. ${content}`;
 
     try {
-      // Create a log before sending.
-      // The unique constraint prevents duplicate submissions.
       const logResult = await pool.query(
         `INSERT INTO sms_notification_logs
           (announcement_id, farmer_id, phone, message, status)
@@ -103,7 +255,6 @@ const sendAnnouncementSMS = async (announcement) => {
         ]
       );
 
-      // Already processed or attempted for this farmer.
       if (logResult.rows.length === 0) {
         summary.skippedDuplicates++;
         continue;
@@ -111,7 +262,6 @@ const sendAnnouncementSMS = async (announcement) => {
 
       logId = logResult.rows[0].id;
 
-      // Submit SMS to Africa's Talking.
       const smsResponse = await sendSMS({
         to: farmer.phone,
         message,
@@ -120,8 +270,6 @@ const sendAnnouncementSMS = async (announcement) => {
       const recipient =
         smsResponse?.SMSMessageData?.Recipients?.[0] || {};
 
-      // Successful API submission is not the same as
-      // confirmed delivery to the farmer's handset.
       await pool.query(
         `UPDATE sms_notification_logs
          SET status = 'submitted',
@@ -144,7 +292,6 @@ const sendAnnouncementSMS = async (announcement) => {
         error.message
       );
 
-      // Record the failure without affecting the announcement.
       if (logId !== null) {
         try {
           await pool.query(
@@ -171,7 +318,7 @@ const sendAnnouncementSMS = async (announcement) => {
 };
 
 // ============================================
-// 5. GET ALL ANNOUNCEMENTS
+// 7. GET ALL ANNOUNCEMENTS
 // ============================================
 
 export const getAllAnnouncements = async (req, res) => {
@@ -192,7 +339,7 @@ export const getAllAnnouncements = async (req, res) => {
 };
 
 // ============================================
-// 6. CREATE ANNOUNCEMENT
+// 8. CREATE ANNOUNCEMENT
 // ============================================
 
 export const createAnnouncement = async (req, res) => {
@@ -210,7 +357,7 @@ export const createAnnouncement = async (req, res) => {
   }
 
   try {
-    // First save the announcement.
+    // Save the announcement first.
     const result = await pool.query(
       `INSERT INTO announcements
         (title, content, author, priority, attachment_url, date)
@@ -227,10 +374,30 @@ export const createAnnouncement = async (req, res) => {
 
     const announcement = result.rows[0];
 
+    let emailSummary = null;
     let smsSummary = null;
 
-    // SMS is optional.
-    // Failure to send SMS must not undo the announcement.
+    // Email notifications are automatic.
+    // Email failure must not undo the announcement.
+    try {
+      emailSummary = await sendAnnouncementEmails(announcement);
+    } catch (emailError) {
+      console.error(
+        'Announcement email processing error:',
+        emailError.message
+      );
+
+      emailSummary = {
+        requested: true,
+        eligible: 0,
+        submitted: 0,
+        failed: 0,
+        skipped: 0,
+        error: 'Announcement saved, but email processing failed.',
+      };
+    }
+
+    // SMS notifications remain optional.
     if (sendSms) {
       try {
         smsSummary = await sendAnnouncementSMS(announcement);
@@ -255,6 +422,7 @@ export const createAnnouncement = async (req, res) => {
       success: true,
       message: 'Announcement created successfully.',
       announcement,
+      emailSummary,
       smsSummary,
     });
 
@@ -268,7 +436,7 @@ export const createAnnouncement = async (req, res) => {
 };
 
 // ============================================
-// 7. UPDATE ANNOUNCEMENT
+// 9. UPDATE ANNOUNCEMENT
 // ============================================
 
 export const updateAnnouncement = async (req, res) => {
@@ -316,17 +484,23 @@ export const updateAnnouncement = async (req, res) => {
 };
 
 // ============================================
-// 8. DELETE ANNOUNCEMENT
+// 10. DELETE ANNOUNCEMENT
 // ============================================
 
 export const deleteAnnouncement = async (req, res) => {
   const { id } = req.params;
 
   try {
-    await pool.query(
-      'DELETE FROM announcements WHERE id = $1',
+    const result = await pool.query(
+      'DELETE FROM announcements WHERE id = $1 RETURNING id',
       [id]
     );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        message: 'Announcement not found.',
+      });
+    }
 
     res.json({
       success: true,
