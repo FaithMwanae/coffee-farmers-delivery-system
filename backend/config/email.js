@@ -20,29 +20,36 @@ export const initEmailService = async () => {
   if (missing.length > 0) {
     emailEnabled = false;
     console.error(
-      `🚨 Brevo email configuration missing: ${missing.join(', ')}`
+      `Brevo configuration missing: ${missing.join(', ')}`
     );
     return;
   }
 
   emailEnabled = true;
 
-  console.log('✅ Email service: Brevo HTTP API');
-  console.log(`📧 Sender: ${process.env.EMAIL_FROM}`);
+  console.log('Email service: Brevo HTTP API');
+  console.log(`Sender: ${process.env.EMAIL_FROM}`);
+  console.log(`Sender name: ${process.env.EMAIL_FROM_NAME}`);
 };
 
 // ============================================
-// SEND EMAIL THROUGH BREVO HTTP API
+// SEND EMAIL THROUGH BREVO
 // ============================================
 export const sendEmail = async ({ to, subject, html, text }) => {
   if (!emailEnabled) {
-    console.error('📧 Email NOT SENT: Brevo is disabled');
-    return { success: false, reason: 'Email service disabled' };
+    console.error('Brevo is disabled. Email not sent.');
+
+    return {
+      success: false,
+      reason: 'Email service disabled',
+    };
   }
 
   try {
     if (!to || !subject || (!html && !text)) {
-      throw new Error('Recipient, subject and email content are required');
+      throw new Error(
+        'Recipient, subject and email content are required'
+      );
     }
 
     const recipients = (Array.isArray(to) ? to : [to]).map(
@@ -58,10 +65,12 @@ export const sendEmail = async ({ to, subject, html, text }) => {
       },
       to: recipients,
       subject,
-      ...(html && { htmlContent: html }),
-      textContent:
-        text || (html ? html.replace(/<[^>]*>/g, '') : ''),
+      ...(html
+        ? { htmlContent: html }
+        : { textContent: text }),
     };
+
+    console.log('Sending email request to Brevo...');
 
     const response = await fetch(BREVO_API_URL, {
       method: 'POST',
@@ -73,23 +82,29 @@ export const sendEmail = async ({ to, subject, html, text }) => {
       body: JSON.stringify(payload),
     });
 
-    const data = await response.json().catch(() => ({}));
+    const responseText = await response.text();
+
+    let data = {};
+
+    try {
+      data = responseText ? JSON.parse(responseText) : {};
+    } catch {
+      data = { response: responseText };
+    }
+
+    console.log('Brevo HTTP status:', response.status);
 
     if (!response.ok) {
-      const errorMessage =
-        data.message || `Brevo API error: ${response.status}`;
-
-      console.error('❌ Brevo email error:', errorMessage);
+      console.error('Brevo rejected email:', data);
 
       return {
         success: false,
-        reason: errorMessage,
+        reason: data.message || `Brevo API error: ${response.status}`,
       };
     }
 
-    console.log(
-      `📧 Email successfully submitted to Brevo: ${recipients.length} recipient(s)`
-    );
+    console.log('Email accepted by Brevo.');
+    console.log('Brevo message ID:', data.messageId || 'Not returned');
 
     return {
       success: true,
@@ -97,7 +112,7 @@ export const sendEmail = async ({ to, subject, html, text }) => {
     };
 
   } catch (err) {
-    console.error('❌ Brevo email error:', err.message);
+    console.error('Brevo request failed:', err.message);
 
     return {
       success: false,
