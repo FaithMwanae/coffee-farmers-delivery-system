@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from 'react';
 import {
   Container, Card, Button, Modal, Form, Badge, Spinner, Alert, Row, Col,
@@ -20,8 +21,9 @@ const Announcements = () => {
     content: '',
     priority: 'normal',
   });
-  
+
   const [file, setFile] = useState(null);
+  const [sendSms, setSendSms] = useState(false);
 
   const loadAnnouncements = async () => {
     try {
@@ -41,8 +43,13 @@ const Announcements = () => {
 
   const openCreate = () => {
     setEditing(null);
-    setForm({ title: '', content: '', priority: 'normal' });
+    setForm({
+      title: '',
+      content: '',
+      priority: 'normal',
+    });
     setFile(null);
+    setSendSms(false);
     setShowModal(true);
   };
 
@@ -54,6 +61,7 @@ const Announcements = () => {
       priority: a.priority || 'normal',
     });
     setFile(null);
+    setSendSms(false);
     setShowModal(true);
   };
 
@@ -69,11 +77,15 @@ const Announcements = () => {
     }
 
     setSaving(true);
+
     try {
       const formData = new FormData();
+
       formData.append('title', form.title);
       formData.append('content', form.content);
       formData.append('priority', form.priority);
+      formData.append('send_sms', sendSms ? 'true' : 'false');
+
       if (file) {
         formData.append('attachment', file);
       }
@@ -82,17 +94,45 @@ const Announcements = () => {
         await announcementApi.update(editing, formData);
         toast.success('Announcement updated');
       } else {
-        await announcementApi.create(formData);
+        const response = await announcementApi.create(formData);
+
         toast.success('Announcement published');
+
+        // Display announcement SMS results.
+        const smsSummary = response?.smsSummary;
+
+        if (smsSummary?.requested) {
+          toast.info(
+            `Announcement SMS: ${smsSummary.submitted} submitted, ` +
+            `${smsSummary.failed} failed, ` +
+            `${smsSummary.skippedDuplicates} duplicates skipped.`
+          );
+        } else if (sendSms) {
+          toast.warning(
+            'Announcement published, but SMS processing could not be confirmed.'
+          );
+        }
       }
+
       setShowModal(false);
-      setForm({ title: '', content: '', priority: 'normal' });
+
+      setForm({
+        title: '',
+        content: '',
+        priority: 'normal',
+      });
+
       setFile(null);
+      setSendSms(false);
       setEditing(null);
+
       loadAnnouncements();
+
     } catch (err) {
       console.error(err);
-      toast.error(err.response?.data?.message || 'Failed to save announcement');
+      toast.error(
+        err.response?.data?.message || 'Failed to save announcement'
+      );
     } finally {
       setSaving(false);
     }
@@ -113,10 +153,15 @@ const Announcements = () => {
 
   if (loading) {
     return (
-      <div className="d-flex justify-content-center align-items-center" style={{ minHeight: '60vh' }}>
+      <div
+        className="d-flex justify-content-center align-items-center"
+        style={{ minHeight: '60vh' }}
+      >
         <div className="text-center">
           <Spinner animation="border" variant="success" />
-          <p className="text-muted mt-3 small">Loading announcements...</p>
+          <p className="text-muted mt-3 small">
+            Loading announcements...
+          </p>
         </div>
       </div>
     );
@@ -131,7 +176,8 @@ const Announcements = () => {
         subtitle={`${announcements.length} total — visible to all farmers`}
         action={
           <Button variant="success" size="sm" onClick={openCreate}>
-            <i className="bi bi-plus-lg me-1"></i> New Announcement
+            <i className="bi bi-plus-lg me-1"></i>
+            New Announcement
           </Button>
         }
       />
@@ -139,10 +185,15 @@ const Announcements = () => {
       {announcements.length === 0 ? (
         <Card className="border-0 shadow-sm">
           <Card.Body className="text-center py-5">
-            <i className="bi bi-megaphone text-muted" style={{ fontSize: '2.5rem' }}></i>
+            <i
+              className="bi bi-megaphone text-muted"
+              style={{ fontSize: '2.5rem' }}
+            ></i>
+
             <p className="text-muted mt-3 mb-2 small">
               No announcements yet.
             </p>
+
             <Button variant="success" size="sm" onClick={openCreate}>
               Publish First Announcement
             </Button>
@@ -155,7 +206,10 @@ const Announcements = () => {
               <Card className="border-0 shadow-sm h-100">
                 <Card.Body className="p-4 d-flex flex-column">
                   <div className="d-flex justify-content-between align-items-start mb-2 gap-2">
-                    <h5 className="fw-semibold mb-0">{a.title}</h5>
+                    <h5 className="fw-semibold mb-0">
+                      {a.title}
+                    </h5>
+
                     {a.priority === 'high' && (
                       <Badge
                         bg="danger"
@@ -172,15 +226,23 @@ const Announcements = () => {
                     )}
                   </div>
 
-                  <div className="small text-muted mb-3" style={{ fontSize: '0.78rem' }}>
+                  <div
+                    className="small text-muted mb-3"
+                    style={{ fontSize: '0.78rem' }}
+                  >
                     {formatDate(a.date)} · {a.author}
                   </div>
 
-                  <p className="mb-3 flex-grow-1" style={{ fontSize: '0.9rem', lineHeight: 1.6 }}>
+                  <p
+                    className="mb-3 flex-grow-1"
+                    style={{
+                      fontSize: '0.9rem',
+                      lineHeight: 1.6,
+                    }}
+                  >
                     {a.content}
                   </p>
 
-                  {/* Use the direct Cloudinary URL */}
                   {a.attachment_url && (
                     <div className="mb-3">
                       <Button
@@ -191,7 +253,8 @@ const Announcements = () => {
                         rel="noopener noreferrer"
                         style={{ fontSize: '0.8rem' }}
                       >
-                        <i className="bi bi-paperclip me-1"></i> View Attachment
+                        <i className="bi bi-paperclip me-1"></i>
+                        View Attachment
                       </Button>
                     </div>
                   )}
@@ -203,15 +266,18 @@ const Announcements = () => {
                       onClick={() => openEdit(a)}
                       style={{ fontSize: '0.8rem' }}
                     >
-                      <i className="bi bi-pencil me-1"></i> Edit
+                      <i className="bi bi-pencil me-1"></i>
+                      Edit
                     </Button>
+
                     <Button
                       size="sm"
                       variant="outline-danger"
                       onClick={() => handleDelete(a)}
                       style={{ fontSize: '0.8rem' }}
                     >
-                      <i className="bi bi-trash me-1"></i> Delete
+                      <i className="bi bi-trash me-1"></i>
+                      Delete
                     </Button>
                   </div>
                 </Card.Body>
@@ -222,18 +288,27 @@ const Announcements = () => {
       )}
 
       {/* Create/Edit Modal */}
-      <Modal show={showModal} onHide={() => setShowModal(false)} centered size="lg">
+      <Modal
+        show={showModal}
+        onHide={() => setShowModal(false)}
+        centered
+        size="lg"
+      >
         <Modal.Header closeButton>
-          <Modal.Title style={{ fontSize: '1.05rem', fontWeight: 600 }}>
+          <Modal.Title
+            style={{ fontSize: '1.05rem', fontWeight: 600 }}
+          >
             {editing ? 'Edit Announcement' : 'New Announcement'}
           </Modal.Title>
         </Modal.Header>
+
         <Form onSubmit={handleSubmit}>
           <Modal.Body>
             <Form.Group className="mb-3">
               <Form.Label className="small fw-semibold text-secondary">
                 Title *
               </Form.Label>
+
               <Form.Control
                 type="text"
                 name="title"
@@ -250,6 +325,7 @@ const Announcements = () => {
               <Form.Label className="small fw-semibold text-secondary">
                 Content *
               </Form.Label>
+
               <Form.Control
                 as="textarea"
                 rows={5}
@@ -266,6 +342,7 @@ const Announcements = () => {
               <Form.Label className="small fw-semibold text-secondary">
                 Priority
               </Form.Label>
+
               <div>
                 <Form.Check
                   inline
@@ -277,6 +354,7 @@ const Announcements = () => {
                   checked={form.priority === 'normal'}
                   onChange={handleChange}
                 />
+
                 <Form.Check
                   inline
                   type="radio"
@@ -294,23 +372,52 @@ const Announcements = () => {
               <Form.Label className="small fw-semibold text-secondary">
                 Attachment (Optional)
               </Form.Label>
+
               <Form.Control
                 type="file"
                 onChange={(e) => setFile(e.target.files[0])}
                 accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
                 style={{ fontSize: '0.9rem' }}
               />
-              <Form.Text className="text-muted" style={{ fontSize: '0.72rem' }}>
+
+              <Form.Text
+                className="text-muted"
+                style={{ fontSize: '0.72rem' }}
+              >
                 Upload a PDF, Word document, or image (Max 5MB).
               </Form.Text>
             </Form.Group>
 
+            {/* SMS Notification Option */}
+            {!editing && (
+              <Card className="border mb-3">
+                <Card.Body className="py-3">
+                  <Form.Check
+                    type="switch"
+                    id="send-announcement-sms"
+                    label="Send SMS notification to farmers"
+                    checked={sendSms}
+                    onChange={(e) => setSendSms(e.target.checked)}
+                  />
+
+                  <Form.Text className="text-muted">
+                    Only farmers who have enabled SMS notifications
+                    in their profiles will receive this message.
+                    SMS charges may apply.
+                  </Form.Text>
+                </Card.Body>
+              </Card>
+            )}
+
             <Alert variant="light" className="mb-0 small border">
               <i className="bi bi-info-circle me-1"></i>
-              This announcement will be visible to <strong>all farmers</strong> on
-              their dashboard and announcements page.
+              This announcement will be visible to <strong>all farmers</strong>
+              {' '}on their dashboard and announcements page.
+              SMS delivery is optional and depends on each farmer's
+              notification preference.
             </Alert>
           </Modal.Body>
+
           <Modal.Footer>
             <Button
               variant="outline-secondary"
@@ -320,6 +427,7 @@ const Announcements = () => {
             >
               Cancel
             </Button>
+
             <Button
               type="submit"
               variant="success"
@@ -329,7 +437,12 @@ const Announcements = () => {
             >
               {saving ? (
                 <>
-                  <Spinner as="span" animation="border" size="sm" className="me-2" />
+                  <Spinner
+                    as="span"
+                    animation="border"
+                    size="sm"
+                    className="me-2"
+                  />
                   Saving...
                 </>
               ) : editing ? (
