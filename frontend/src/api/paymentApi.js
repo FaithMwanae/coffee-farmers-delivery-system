@@ -1,3 +1,4 @@
+
 import client from './client';
 
 export const paymentApi = {
@@ -10,23 +11,42 @@ export const paymentApi = {
   },
 
   getReleased: async (season) => {
-    const { data } = await client.get('/payments/released', { params: season ? { season } : {} });
+    const { data } = await client.get('/payments/released', {
+      params: season ? { season } : {},
+    });
     return data;
   },
 
   release: async (farmerId, payload) => {
-    const { data } = await client.post(`/payments/release/${farmerId}`, payload);
+    const { data } = await client.post(
+      `/payments/release/${farmerId}`,
+      payload
+    );
     return data;
   },
 
   bulkRelease: async (farmerIds, method) => {
-    const { data } = await client.post('/payments/bulk', { farmerIds, method });
+    const { data } = await client.post('/payments/bulk', {
+      farmerIds,
+      method,
+    });
     return data;
   },
 
-  // ⭐ NEW: Collect via M-Pesa STK Push (Input upfront payments)
+  // ============================================
+  // M-PESA STK PUSH - FARM INPUT PAYMENTS
+  // ============================================
   collectMpesa: async (payload) => {
-    const { data } = await client.post('/payments/collect/stk', payload);
+    const { data } = await client.post(
+      '/payments/collect/stk',
+      {
+        farmerId: payload.farmerId,
+        inputId: payload.inputId,
+        accountRef: payload.accountRef,
+        description: payload.description,
+      }
+    );
+
     return data;
   },
 

@@ -1,23 +1,412 @@
+
 import pool from '../config/pool.js';
-// ⭐ FIXED: Changed sendB2CPayment to initiateB2C to match mpesaService.js
-import { initiateB2C, initiateStkPush } from '../services/mpesaService.js';
+import {
+  initiateB2C,
+  initiateStkPush,
+} from '../services/mpesaService.js';
+
+// ============================================================
+// SHARED HELPERS
+// ============================================================
+
+const getRatePerKg = async (db = pool) => {
+  const result = await db.query(
+    'SELECT rate_per_kg FROM settings LIMIT 1'
+  );
+
+  return Number(result.rows[0]?.rate_per_kg || 80);
+};
+
+const validAmount = (amount) =>
+  Number.isFinite(Number(amount)) &&
+  Number(amount) > 0 &&
+  Number.isInteger(Number(amount));
+
+const getFarmerPhone = (farmer) =>
+  farmer.mpesa_number || farmer.phone || null;
+
+const isMpesaMethod = (method) =>
+  String(method || '').trim().toLowerCase() === 'm-pesa';
+
+const makePaymentReference = (prefix = 'PAY') =>
+  `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
+const getFarmerNetPayable = async (db, farmerId, rate) => {
+  const result = await db.query(
+    `SELECT
+       f.id,
+       f.total_delivered,
+
+       COALESCE(SUM(
+         CASE
+           WHEN t.type = 'Advance'
+             AND t.status = 'Completed'
+           THEN t.amount ELSE 0
+         END
+       ), 0) AS advances,
+
+       COALESCE(SUM(
+         CASE
+           WHEN t.type = 'Deduction'
+             AND t.status = 'Completed'
+           THEN t.amount ELSE 0
+         END
+       ), 0) AS deductions,
+
+       COALESCE(SUM(
+         CASE
+           WHEN t.type = 'Payment'
+             AND t.status = 'Completed'
+             AND t.input_id IS NULL
+           THEN t.amount ELSE 0
+         END
+       ), 0) AS payments,
+
+       COUNT(*) FILTER (
+         WHERE t.type = 'Payment'
+           AND t.input_id IS NULL
+           AND t.status IN ('Pending', 'Processing')
+       ) AS pending_payments
+
+     FROM farmers f
+     LEFT JOIN transactions t ON t.farmer_id = f.id
+     WHERE f.id = $1
+     GROUP BY f.id`,
+    [farmerId]
+  );
+
+  if (result.rows.length === 0) return null;
+
+  const row = result.rows[0];
+
+  const gross = Number(row.total_delivered) * rate;
+  const advances = Number(row.advances);
+  const deductions = Number(row.deductions);
+  const payments = Number(row.payments);
+
+  return {
+    gross,
+    advances,
+    deductions,
+    payments,
+    pendingPayments: Number(row.pending_payments),
+    net: gross - advances - deductions - payments,
+  };
+};
+
+// ============================================================
+// RESERVE AND PROCESS ONE COFFEE PAYOUT
+//
+// The transaction is saved before contacting Safaricom.
+// This prevents losing track of a payout if the API call
+// succeeds but a later database operation fails.
+// ============================================================
+
+const processCoffeePayout = async ({
+  farmerId,
+  method,
+  reference,
+  releasedBy,
+  description = 'Season Coffee Payout',
+}) => {
+  const paymentMethod = String(method || '').trim();
+  const mpesa = isMpesaMethod(paymentMethod);
+
+  const client = await pool.connect();
+
+  let transaction;
+  let farmer;
+
+  try {
+    await client.query('BEGIN');
+
+    // Lock the farmer to prevent simultaneous payout requests.
+    const farmerResult = await client.query(
+      `SELECT id, name, phone, mpesa_number
+       FROM farmers
+       WHERE id = $1
+       FOR UPDATE`,
+      [farmerId]
+    );
+
+    if (farmerResult.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return {
+        success: false,
+        error: 'Farmer not found.',
+      };
+    }
+
+    farmer = farmerResult.rows[0];
+
+    if (mpesa && !getFarmerPhone(farmer)) {
+      await client.query('ROLLBACK');
+      return {
+        success: false,
+        error: 'Farmer has no phone number on file.',
+      };
+    }
+
+    const rate = await getRatePerKg(client);
+
+    const payable = await getFarmerNetPayable(
+      client,
+      farmerId,
+      rate
+    );
+
+    if (!payable || payable.net <= 0) {
+      await client.query('ROLLBACK');
+      return {
+        success: false,
+        error: 'No outstanding payment is available.',
+      };
+    }
+
+    // Do not initiate another payout while one is awaiting
+    // Safaricom confirmation or another payment is processing.
+    if (payable.pendingPayments > 0) {
+      await client.query('ROLLBACK');
+      return {
+        success: false,
+        error: 'This farmer already has a payment awaiting confirmation.',
+      };
+    }
+
+    const amount = Math.round(payable.net);
+
+    if (!validAmount(amount)) {
+      await client.query('ROLLBACK');
+      return {
+        success: false,
+        error: 'Invalid payment amount.',
+      };
+    }
+
+    const internalReference =
+      reference || makePaymentReference('PAY');
+
+    // Reserve the payout in the database first.
+    const txResult = await client.query(
+      `INSERT INTO transactions
+         (
+           farmer_id,
+           type,
+           amount,
+           description,
+           status,
+           reference,
+           payment_method,
+           released_by,
+           released_at
+         )
+       VALUES ($1, 'Payment', $2, $3, 'Pending', $4, $5, $6, NOW())
+       RETURNING *`,
+      [
+        farmerId,
+        amount,
+        `${description} (${paymentMethod})`,
+        internalReference,
+        paymentMethod,
+        releasedBy || null,
+      ]
+    );
+
+    transaction = txResult.rows[0];
+
+    await client.query('COMMIT');
+
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {}
+
+    throw error;
+
+  } finally {
+    client.release();
+  }
+
+  // Non-M-Pesa payments are recorded as completed.
+  if (!mpesa) {
+    const completed = await pool.query(
+      `UPDATE transactions
+       SET status = 'Completed'
+       WHERE id = $1
+       RETURNING *`,
+      [transaction.id]
+    );
+
+    return {
+      success: true,
+      transaction: completed.rows[0],
+      farmerName: farmer.name,
+      amount: Number(transaction.amount),
+      status: 'Completed',
+    };
+  }
+
+  // Initiate B2C outside the database transaction.
+  try {
+    const response = await initiateB2C({
+      phone: getFarmerPhone(farmer),
+      amount: Number(transaction.amount),
+      remarks: `Coffee payment for ${farmer.name}`,
+      occasion: 'KFCS Payout',
+    });
+
+    const originatorId = response?.OriginatorConversationID;
+    const conversationId = response?.ConversationID;
+
+    if (!originatorId) {
+      // Do not automatically retry. Safaricom may have
+      // received the request even if its response is incomplete.
+      await pool.query(
+        `UPDATE transactions
+         SET notes = $1
+         WHERE id = $2`,
+        [
+          'B2C request sent, but Safaricom did not return an OriginatorConversationID. Manual reconciliation required.',
+          transaction.id,
+        ]
+      );
+
+      return {
+        success: true,
+        transactionId: transaction.id,
+        farmerName: farmer.name,
+        amount: Number(transaction.amount),
+        status: 'Pending',
+        message: 'Payout submitted, but its Safaricom reference could not be confirmed. Check the transaction before retrying.',
+      };
+    }
+
+    const updated = await pool.query(
+      `UPDATE transactions
+       SET originator_conversation_id = $1,
+           conversation_id = $2,
+           reference = $1,
+           notes = $3
+       WHERE id = $4
+       RETURNING *`,
+      [
+        originatorId,
+        conversationId || null,
+        'B2C request accepted. Awaiting Safaricom result callback.',
+        transaction.id,
+      ]
+    );
+
+    return {
+      success: true,
+      transaction: updated.rows[0],
+      farmerName: farmer.name,
+      amount: Number(transaction.amount),
+      status: 'Pending',
+      message: 'M-Pesa B2C initiated. Awaiting Safaricom confirmation.',
+    };
+
+  } catch (error) {
+    console.error(
+      'B2C initiation error:',
+      error.response?.data || error.message
+    );
+
+    // A response from Safaricom containing an error indicates
+    // a rejected request. A network timeout or missing response
+    // is ambiguous, so retain Pending to avoid duplicate payouts.
+    if (error.response) {
+      await pool.query(
+        `UPDATE transactions
+         SET status = 'Failed',
+             notes = $1
+         WHERE id = $2
+           AND status = 'Pending'`,
+        [
+          JSON.stringify(error.response.data || error.message),
+          transaction.id,
+        ]
+      );
+
+      return {
+        success: false,
+        transactionId: transaction.id,
+        error: 'Safaricom rejected the B2C request.',
+        details: error.response.data || error.message,
+      };
+    }
+
+    await pool.query(
+      `UPDATE transactions
+       SET notes = $1
+       WHERE id = $2
+         AND status = 'Pending'`,
+      [
+        `B2C request outcome is uncertain: ${error.message}. Check Safaricom before retrying.`,
+        transaction.id,
+      ]
+    );
+
+    return {
+      success: true,
+      transactionId: transaction.id,
+      farmerName: farmer.name,
+      amount: Number(transaction.amount),
+      status: 'Pending',
+      message: 'The B2C request outcome is uncertain. Check the transaction before attempting another payout.',
+    };
+  }
+};
 
 // ============================================================
 // GET /api/payments/schedule
-// Returns all farmers and their calculated net payable amount
 // ============================================================
+
 export const getPaymentSchedule = async (req, res) => {
   try {
-    const settingsRes = await pool.query('SELECT rate_per_kg FROM settings LIMIT 1');
-    const rate = Number(settingsRes.rows[0]?.rate_per_kg || 80);
+    const rate = await getRatePerKg();
     const currentYear = new Date().getFullYear();
 
     const result = await pool.query(
       `SELECT
-        f.id, f.member_no, f.name AS farmer_name, f.phone, f.total_delivered,
-        COALESCE(SUM(CASE WHEN t.type = 'Advance' AND t.status = 'Completed' THEN t.amount END), 0) AS advances,
-        COALESCE(SUM(CASE WHEN t.type = 'Deduction' AND t.status = 'Completed' THEN t.amount END), 0) AS deductions,
-        COALESCE(SUM(CASE WHEN t.type = 'Payment' AND t.status = 'Completed' THEN t.amount END), 0) AS payments
+         f.id,
+         f.member_no,
+         f.name AS farmer_name,
+         f.phone,
+         f.mpesa_number,
+         f.total_delivered,
+
+         COALESCE(SUM(
+           CASE
+             WHEN t.type = 'Advance'
+               AND t.status = 'Completed'
+             THEN t.amount ELSE 0
+           END
+         ), 0) AS advances,
+
+         COALESCE(SUM(
+           CASE
+             WHEN t.type = 'Deduction'
+               AND t.status = 'Completed'
+             THEN t.amount ELSE 0
+           END
+         ), 0) AS deductions,
+
+         COALESCE(SUM(
+           CASE
+             WHEN t.type = 'Payment'
+               AND t.status = 'Completed'
+               AND t.input_id IS NULL
+             THEN t.amount ELSE 0
+           END
+         ), 0) AS payments,
+
+         COUNT(*) FILTER (
+           WHERE t.type = 'Payment'
+             AND t.input_id IS NULL
+             AND t.status IN ('Pending', 'Processing')
+         ) AS pending_payments
+
        FROM farmers f
        LEFT JOIN transactions t ON t.farmer_id = f.id
        GROUP BY f.id
@@ -30,6 +419,8 @@ export const getPaymentSchedule = async (req, res) => {
       const advances = Number(row.advances);
       const deductions = Number(row.deductions);
       const payments = Number(row.payments);
+      const pendingPayments = Number(row.pending_payments);
+
       const net = gross - advances - deductions - payments;
 
       return {
@@ -38,368 +429,798 @@ export const getPaymentSchedule = async (req, res) => {
         memberNo: row.member_no,
         farmerName: row.farmer_name,
         phone: row.phone,
+        mpesaNumber: row.mpesa_number,
         totalWeight: Number(row.total_delivered),
         rate,
         gross,
         advances,
         deductions,
-        net,
-        status: 'Pending',
+        payments,
+        net: Math.max(0, net),
+        pendingPayments,
+        status:
+          pendingPayments > 0
+            ? 'Processing'
+            : net > 0
+              ? 'Pending'
+              : 'Paid',
         season: currentYear,
       };
     });
 
-    res.json(schedule);
+    return res.json(schedule);
+
   } catch (error) {
     console.error('Payment schedule error:', error);
-    res.status(500).json({ message: 'Server error loading payment schedule.' });
+
+    return res.status(500).json({
+      message: 'Server error loading payment schedule.',
+    });
   }
 };
 
 // ============================================================
 // GET /api/payments/released
-// Returns past transactions
 // ============================================================
+
 export const getReleasedPayments = async (req, res) => {
   try {
-    const year = Number(req.query.season) || new Date().getFullYear();
+    const year =
+      Number(req.query.season) || new Date().getFullYear();
 
     const result = await pool.query(
       `SELECT
-         t.id, t.farmer_id, t.amount, t.date, t.payment_method, t.reference, t.status,
-         f.member_no, f.name AS farmer_name, f.phone,
+         t.id,
+         t.farmer_id,
+         t.amount,
+         t.date,
+         t.payment_method,
+         t.reference,
+         t.status,
+         t.mpesa_receipt,
+         t.description,
+         f.member_no,
+         f.name AS farmer_name,
+         f.phone,
          u.name AS released_by_name
+
        FROM transactions t
        JOIN farmers f ON f.id = t.farmer_id
        LEFT JOIN users u ON u.id = t.released_by
+
        WHERE t.type = 'Payment'
+         AND t.input_id IS NULL
+         AND EXTRACT(YEAR FROM t.date) = $1
+
        ORDER BY COALESCE(t.released_at, t.date) DESC, t.id DESC`,
-      []
+      [year]
     );
 
-    res.json(
-      result.rows.map((r) => ({
-        id: r.id,
-        farmerId: r.farmer_id,
-        farmerName: r.farmer_name,
-        memberNo: r.member_no,
-        phone: r.phone,
-        amount: Number(r.amount),
-        date: r.date,
-        method: r.payment_method,
-        reference: r.reference,
-        status: r.status,
-        releasedBy: r.released_by_name,
+    return res.json(
+      result.rows.map((row) => ({
+        id: row.id,
+        farmerId: row.farmer_id,
+        farmerName: row.farmer_name,
+        memberNo: row.member_no,
+        phone: row.phone,
+        amount: Number(row.amount),
+        date: row.date,
+        method: row.payment_method,
+        reference: row.reference,
+        status: row.status,
+        receipt: row.mpesa_receipt,
+        description: row.description,
+        releasedBy: row.released_by_name,
         season: year,
       }))
     );
+
   } catch (error) {
     console.error('Released payments error:', error);
-    res.status(500).json({ message: 'Server error.' });
+
+    return res.status(500).json({
+      message: 'Server error loading released payments.',
+    });
   }
 };
 
 // ============================================================
 // POST /api/payments/release/:farmerId
-// Release single payment (B2C)
 // ============================================================
+
 export const releasePayment = async (req, res) => {
   const { farmerId } = req.params;
-  const { amount, method, reference } = req.body;
+  const { method, reference } = req.body;
+
+  if (!method) {
+    return res.status(400).json({
+      message: 'Payment method is required.',
+    });
+  }
+
+  if (!Number.isInteger(Number(farmerId)) || Number(farmerId) <= 0) {
+    return res.status(400).json({
+      message: 'Invalid farmer ID.',
+    });
+  }
+
+  try {
+    const result = await processCoffeePayout({
+      farmerId: Number(farmerId),
+      method,
+      reference,
+      releasedBy: req.user?.id,
+    });
+
+    if (!result.success) {
+      return res.status(400).json({
+        success: false,
+        message: result.error,
+        details: result.details,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: result.message ||
+        (result.status === 'Pending'
+          ? 'Payment is awaiting confirmation.'
+          : 'Payment recorded successfully.'),
+      ...result,
+    });
+
+  } catch (error) {
+    console.error(
+      'Release payment error:',
+      error.response?.data || error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to release payment.',
+      details: error.response?.data || error.message,
+    });
+  }
+};
+
+// ============================================================
+// POST /api/payments/bulk
+// ============================================================
+
+export const bulkReleasePayments = async (req, res) => {
+  const { farmerIds, method } = req.body;
+
+  if (!Array.isArray(farmerIds) || farmerIds.length === 0) {
+    return res.status(400).json({
+      message: 'No farmers selected.',
+    });
+  }
+
+  if (!method) {
+    return res.status(400).json({
+      message: 'Payment method is required.',
+    });
+  }
+
+  const uniqueIds = [
+    ...new Set(
+      farmerIds.map(Number).filter(
+        (id) => Number.isInteger(id) && id > 0
+      )
+    ),
+  ];
+
+  if (uniqueIds.length === 0) {
+    return res.status(400).json({
+      message: 'No valid farmer IDs were supplied.',
+    });
+  }
+
+  const results = {
+    success: [],
+    failed: [],
+  };
+
+  for (const farmerId of uniqueIds) {
+    try {
+      const result = await processCoffeePayout({
+        farmerId,
+        method,
+        releasedBy: req.user?.id,
+        description: 'Bulk Season Coffee Payout',
+      });
+
+      if (result.success) {
+        results.success.push({
+          farmerId,
+          farmerName: result.farmerName,
+          amount: result.amount,
+          transactionId:
+            result.transaction?.id || result.transactionId,
+          status: result.status,
+          message: result.message,
+        });
+      } else {
+        results.failed.push({
+          farmerId,
+          error: result.error,
+        });
+      }
+
+    } catch (error) {
+      console.error(
+        `Bulk payment failed for farmer ${farmerId}:`,
+        error.response?.data || error.message
+      );
+
+      results.failed.push({
+        farmerId,
+        error:
+          error.response?.data?.errorMessage ||
+          error.message ||
+          'Payment failed.',
+      });
+    }
+  }
+
+  return res.json({
+    success: results.failed.length === 0,
+    message:
+      `Processed ${results.success.length} payments. ` +
+      `${results.failed.length} failed.`,
+    results,
+  });
+};
+
+// ============================================================
+// POST /api/payments/collect/stk
+// STK Push for farm-input upfront payments
+// Uses the existing transaction created by issueInput.
+// ============================================================
+
+export const collectViaStk = async (req, res) => {
+  const { farmerId, inputId, accountRef, description } = req.body;
+
+  if (!farmerId || !inputId) {
+    return res.status(400).json({
+      message: 'Farmer ID and input ID are required.',
+    });
+  }
 
   const client = await pool.connect();
+  let reservationMade = false;
+
   try {
     await client.query('BEGIN');
 
-    const farmerRes = await client.query(
-      'SELECT name, phone, mpesa_number FROM farmers WHERE id = $1',
-      [farmerId]
+    const inputRes = await client.query(
+      `SELECT
+         i.id,
+         i.farmer_id,
+         i.upfront_amount,
+         i.upfront_payment_method,
+         i.upfront_payment_status,
+         i.mpesa_checkout_id,
+         f.name AS farmer_name,
+         f.phone,
+         f.mpesa_number
+
+       FROM inputs i
+       JOIN farmers f ON f.id = i.farmer_id
+       WHERE i.id = $1
+         AND i.farmer_id = $2
+       FOR UPDATE OF i`,
+      [inputId, farmerId]
     );
-    if (farmerRes.rows.length === 0) {
+
+    if (inputRes.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ message: 'Farmer not found.' });
-    }
-    const farmer = farmerRes.rows[0];
 
-    let phoneToUse = farmer.mpesa_number || farmer.phone;
-    if (!phoneToUse) {
+      return res.status(404).json({
+        message: 'Input not found for this farmer.',
+      });
+    }
+
+    const input = inputRes.rows[0];
+
+    if (input.upfront_payment_method !== 'M-Pesa STK') {
       await client.query('ROLLBACK');
-      return res.status(400).json({ message: 'Farmer has no phone number on file.' });
+
+      return res.status(400).json({
+        message: 'This input is not configured for M-Pesa STK payment.',
+      });
     }
 
-    phoneToUse = phoneToUse.replace(/\D/g, '');
-    if (phoneToUse.startsWith('0')) phoneToUse = '254' + phoneToUse.slice(1);
-    if (phoneToUse.length > 12) phoneToUse = phoneToUse.slice(0, 12);
+    if (input.upfront_payment_status !== 'Pending') {
+      await client.query('ROLLBACK');
 
-    let txStatus = 'Completed';
-    let mpesaRef = reference || `PAY-${Date.now()}`;
-
-    if (method === 'M-Pesa') {
-      try {
-        // ⭐ FIXED: Changed sendB2CPayment to initiateB2C
-        const b2cResponse = await initiateB2C({
-          phone: phoneToUse,
-          amount: Number(amount),
-          remarks: `Coffee payment for ${farmer.name}`,
-          occasion: 'KFCS Payout',
-        });
-
-        txStatus = 'Pending';
-        mpesaRef = b2cResponse.OriginatorConversationID || mpesaRef;
-      } catch (mpesaError) {
-        const errorDetails = mpesaError.response?.data || mpesaError.message;
-        console.error('Safaricom B2C Error:', JSON.stringify(errorDetails, null, 2));
-        await client.query('ROLLBACK');
-        return res.status(400).json({ message: 'M-Pesa rejected the request', details: errorDetails });
-      }
+      return res.status(400).json({
+        message:
+          `Payment cannot be initiated. Current status: ${input.upfront_payment_status}.`,
+      });
     }
 
-    const txRes = await client.query(
-      `INSERT INTO transactions 
-        (farmer_id, type, amount, description, status, reference, payment_method, released_by, released_at)
-       VALUES ($1, 'Payment', $2, $3, $4, $5, $6, $7, NOW())
-       RETURNING *`,
-      [farmerId, Number(amount), `Season Payout (${method})`, txStatus, mpesaRef, method, req.user.id]
+    if (input.mpesa_checkout_id) {
+      await client.query('ROLLBACK');
+
+      return res.status(409).json({
+        message: 'An STK request has already been sent for this input.',
+        checkoutRequestId: input.mpesa_checkout_id,
+      });
+    }
+
+    const amount = Math.round(Number(input.upfront_amount));
+
+    if (!validAmount(amount)) {
+      await client.query('ROLLBACK');
+
+      return res.status(400).json({
+        message: 'Invalid upfront payment amount.',
+      });
+    }
+
+    const phone = getFarmerPhone(input);
+
+    if (!phone) {
+      await client.query('ROLLBACK');
+
+      return res.status(400).json({
+        message: 'Farmer has no phone number on file.',
+      });
+    }
+
+    const transactionRes = await client.query(
+      `SELECT id
+       FROM transactions
+       WHERE input_id = $1
+         AND farmer_id = $2
+         AND type = 'Payment'
+         AND payment_method = 'M-Pesa STK'
+         AND status = 'Pending'
+       ORDER BY id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [inputId, farmerId]
+    );
+
+    if (transactionRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+
+      return res.status(404).json({
+        message: 'Pending input payment transaction not found.',
+      });
+    }
+
+    const transactionId = transactionRes.rows[0].id;
+
+    // Reserve the input to stop concurrent STK requests.
+    await client.query(
+      `UPDATE inputs
+       SET upfront_payment_status = 'Processing'
+       WHERE id = $1`,
+      [inputId]
+    );
+
+    await client.query('COMMIT');
+    reservationMade = true;
+
+    const stkResponse = await initiateStkPush({
+      phone,
+      amount,
+      accountReference: accountRef || `INPUT-${inputId}`,
+      description:
+        description || `Input payment for ${input.farmer_name}`,
+    });
+
+    const checkoutRequestId = stkResponse?.CheckoutRequestID;
+
+    if (!checkoutRequestId) {
+      throw new Error(
+        'Safaricom did not return a CheckoutRequestID.'
+      );
+    }
+
+    await client.query('BEGIN');
+
+    await client.query(
+      `UPDATE transactions
+       SET checkout_request_id = $1,
+           reference = $1,
+           notes = $2
+       WHERE id = $3
+         AND input_id = $4`,
+      [
+        checkoutRequestId,
+        'M-Pesa STK request sent. Awaiting Safaricom confirmation.',
+        transactionId,
+        inputId,
+      ]
+    );
+
+    await client.query(
+      `UPDATE inputs
+       SET mpesa_checkout_id = $1,
+           upfront_payment_status = 'Pending'
+       WHERE id = $2`,
+      [checkoutRequestId, inputId]
     );
 
     await client.query('COMMIT');
 
-    res.json({
+    return res.json({
       success: true,
-      message: method === 'M-Pesa' ? 'M-Pesa B2C initiated. Awaiting Safaricom confirmation.' : 'Payment recorded successfully.',
-      transaction: txRes.rows[0]
+      message:
+        'STK Push sent successfully. Ask the farmer to enter their M-Pesa PIN.',
+      checkoutRequestId,
+      amount,
+      farmerName: input.farmer_name,
     });
 
   } catch (error) {
-    await client.query('ROLLBACK');
-    console.error('General Release Payment Error:', error);
-    res.status(500).json({ message: 'Server error releasing payment.' });
+    try {
+      await client.query('ROLLBACK');
+    } catch {}
+
+    if (reservationMade) {
+      try {
+        // Reset only when no checkout ID was saved.
+        await pool.query(
+          `UPDATE inputs
+           SET upfront_payment_status = 'Pending'
+           WHERE id = $1
+             AND upfront_payment_status = 'Processing'
+             AND mpesa_checkout_id IS NULL`,
+          [inputId]
+        );
+      } catch (resetError) {
+        console.error(
+          'Could not reset STK payment status:',
+          resetError
+        );
+      }
+    }
+
+    console.error(
+      'STK Push Error:',
+      error.response?.data || error.message
+    );
+
+    return res.status(400).json({
+      message: 'Failed to send STK push.',
+      details: error.response?.data || error.message,
+    });
+
   } finally {
     client.release();
   }
 };
 
 // ============================================================
-// POST /api/payments/bulk
-// Bulk release
+// B2C CALLBACK
+// Safaricom confirms coffee payouts here.
 // ============================================================
-export const bulkReleasePayments = async (req, res) => {
-  const { farmerIds, method } = req.body;
-  if (!Array.isArray(farmerIds) || farmerIds.length === 0) return res.status(400).json({ message: 'No farmers selected.' });
-  
-  const results = { success: [], failed: [] };
 
-  // Loop through each farmer and trigger B2C
-  for (const farmerId of farmerIds) {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      const farmerRes = await client.query('SELECT name, phone, mpesa_number FROM farmers WHERE id = $1', [farmerId]);
-      if (farmerRes.rows.length === 0) {
-        results.failed.push({ farmerId, error: 'Farmer not found' });
-        await client.query('ROLLBACK');
-        continue;
-      }
-      const farmer = farmerRes.rows[0];
-
-      // Get rate and calculate net
-      const settingsRes = await client.query('SELECT rate_per_kg FROM settings LIMIT 1');
-      const rate = Number(settingsRes.rows[0]?.rate_per_kg || 80);
-      
-      const sumsRes = await client.query(
-        `SELECT 
-           (SELECT total_delivered FROM farmers WHERE id = $1) AS total_delivered,
-           COALESCE(SUM(CASE WHEN type = 'Advance' AND status = 'Completed' THEN amount END), 0) AS advances,
-           COALESCE(SUM(CASE WHEN type = 'Deduction' AND status = 'Completed' THEN amount END), 0) AS deductions,
-           COALESCE(SUM(CASE WHEN type = 'Payment' AND status = 'Completed' THEN amount END), 0) AS payments
-         FROM transactions WHERE farmer_id = $1`, 
-        [farmerId]
-      );
-
-      const { total_delivered, advances, deductions, payments } = sumsRes.rows[0];
-      const net = (Number(total_delivered) * rate) - Number(advances) - Number(deductions) - Number(payments);
-
-      if (net <= 0) {
-        results.failed.push({ farmerId, error: 'Net amount is zero or negative' });
-        await client.query('ROLLBACK');
-        continue;
-      }
-
-      let phoneToUse = farmer.mpesa_number || farmer.phone;
-      if (!phoneToUse) {
-        results.failed.push({ farmerId, error: 'No phone number' });
-        await client.query('ROLLBACK');
-        continue;
-      }
-
-      phoneToUse = phoneToUse.replace(/\D/g, '');
-      if (phoneToUse.startsWith('0')) phoneToUse = '254' + phoneToUse.slice(1);
-
-      let txStatus = 'Completed';
-      let mpesaRef = `BULK-${Date.now()}-${farmerId}`;
-
-      if (method === 'M-Pesa') {
-        const b2cResponse = await initiateB2C({
-          phone: phoneToUse,
-          amount: net,
-          remarks: `Bulk Coffee payment for ${farmer.name}`,
-          occasion: 'KFCS Bulk Payout',
-        });
-        txStatus = 'Pending';
-        mpesaRef = b2cResponse.OriginatorConversationID || mpesaRef;
-      }
-
-      await client.query(
-        `INSERT INTO transactions 
-          (farmer_id, type, amount, description, status, reference, payment_method, released_by, released_at)
-         VALUES ($1, 'Payment', $2, $3, $4, $5, $6, $7, NOW())`,
-        [farmerId, net, `Bulk Payout (${method})`, txStatus, mpesaRef, method, req.user.id]
-      );
-
-      await client.query('COMMIT');
-      results.success.push({ farmerId, name: farmer.name, amount: net });
-
-    } catch (err) {
-      await client.query('ROLLBACK');
-      results.failed.push({ farmerId, error: err.response?.data?.errorMessage || 'Failed' });
-    } finally {
-      client.release();
-    }
-  }
-
-  res.json({ success: true, message: `Processed ${results.success.length} payments`, results });
-};
-
-// ============================================================
-// POST /api/payments/collect/stk
-// Trigger STK push (Farm Inputs)
-// ============================================================
-export const collectViaStk = async (req, res) => {
-  const { farmerId, amount, accountRef, description } = req.body;
-
-  try {
-    const farmerRes = await pool.query(
-      'SELECT name, phone, mpesa_number FROM farmers WHERE id = $1',
-      [farmerId]
-    );
-    if (farmerRes.rows.length === 0) return res.status(404).json({ message: 'Farmer not found.' });
-
-    const farmer = farmerRes.rows[0];
-    let phoneToUse = farmer.mpesa_number || farmer.phone;
-    if (!phoneToUse) return res.status(400).json({ message: 'No phone number on file.' });
-
-    // ⭐ FIXED: accountRef changed to accountReference to match mpesaService
-    const stkResponse = await initiateStkPush({
-      phone: phoneToUse,
-      amount: Number(amount),
-      accountReference: accountRef || farmer.name,
-      description: description || 'Input Payment'
-    });
-
-    await pool.query(
-      `INSERT INTO transactions 
-        (farmer_id, type, amount, description, status, reference, payment_method)
-       VALUES ($1, 'Payment', $2, $3, 'Pending', $4, 'M-Pesa STK')`,
-      [farmerId, Number(amount), description || 'Input Upfront', stkResponse.CheckoutRequestID]
-    );
-
-    res.json({ success: true, message: 'STK Push sent!', checkoutRequestId: stkResponse.CheckoutRequestID });
-
-  } catch (error) {
-    const errorDetails = error.response?.data || error.message;
-    console.error('STK Push Error:', JSON.stringify(errorDetails, null, 2));
-    res.status(400).json({ message: 'Failed to send STK push', details: errorDetails });
-  }
-};
-
-// ============================================================
-// Webhooks & Callbacks
-// ============================================================
 export const mpesaB2CCallback = async (req, res) => {
+  const client = await pool.connect();
+  let transactionStarted = false;
+
   try {
     const result = req.body?.Result;
-    if (!result) return res.status(400).json({ message: 'Invalid callback body' });
 
-    const { OriginatorConversationID, ResultCode, ResultDesc } = result;
-    
-    // Safaricom sends the receipt inside ResultParameters
-    let receipt = null;
-    if (result.ResultParameters && result.ResultParameters.ResultParameter) {
-      const receiptParam = result.ResultParameters.ResultParameter.find(p => p.Key === 'TransactionReceipt');
-      if (receiptParam) receipt = receiptParam.Value;
+    if (!result) {
+      return res.status(400).json({
+        message: 'Invalid B2C callback body.',
+      });
     }
 
-    console.log(`[B2C Callback] Ref: ${OriginatorConversationID}, Code: ${ResultCode}, Receipt: ${receipt}`);
+    const {
+      OriginatorConversationID,
+      ConversationID,
+      ResultCode,
+      ResultDesc,
+      ResultParameters,
+    } = result;
 
-    await pool.query(
-      `UPDATE transactions 
-       SET status = $1, mpesa_receipt = $2, notes = $3
-       WHERE reference = $4`,
-      [ResultCode === 0 ? 'Completed' : 'Failed', receipt, ResultDesc, OriginatorConversationID]
+    if (!OriginatorConversationID) {
+      return res.status(400).json({
+        message: 'Missing OriginatorConversationID.',
+      });
+    }
+
+    const parameters = ResultParameters?.ResultParameter || [];
+
+    const receipt =
+      parameters.find(
+        (item) => item.Key === 'TransactionReceipt'
+      )?.Value || null;
+
+    await client.query('BEGIN');
+    transactionStarted = true;
+
+    // Match the dedicated ID or the reference saved after
+    // Safaricom accepted the request.
+    const txRes = await client.query(
+      `SELECT id, status
+       FROM transactions
+       WHERE type = 'Payment'
+         AND input_id IS NULL
+         AND (
+           originator_conversation_id = $1
+           OR reference = $1
+         )
+       ORDER BY id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [OriginatorConversationID]
     );
 
-    res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
+    if (txRes.rows.length > 0) {
+      const transaction = txRes.rows[0];
+
+      // Ignore duplicate callbacks for final transactions.
+      if (!['Completed', 'Failed'].includes(transaction.status)) {
+        const successful = Number(ResultCode) === 0;
+
+        await client.query(
+          `UPDATE transactions
+           SET status = $1,
+               originator_conversation_id = $2,
+               conversation_id = $3,
+               reference = $2,
+               mpesa_receipt = $4,
+               mpesa_result_code = $5,
+               callback_processed_at = NOW(),
+               notes = $6
+           WHERE id = $7`,
+          [
+            successful ? 'Completed' : 'Failed',
+            OriginatorConversationID,
+            ConversationID || null,
+            receipt,
+            Number(ResultCode),
+            ResultDesc || null,
+            transaction.id,
+          ]
+        );
+      }
+    } else {
+      // A callback may arrive before the API response has been
+      // saved. Log the ID for reconciliation rather than silently
+      // treating the payout as completed.
+      console.warn(
+        '[B2C Callback] Transaction not found:',
+        OriginatorConversationID
+      );
+    }
+
+    await client.query('COMMIT');
+    transactionStarted = false;
+
+    console.log(
+      `[B2C Callback] ${OriginatorConversationID}: ${ResultDesc}`
+    );
+
+    return res.json({
+      ResultCode: 0,
+      ResultDesc: 'Accepted',
+    });
+
   } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {}
+    }
+
     console.error('B2C Callback Error:', error);
-    res.status(500).end();
+
+    return res.status(500).end();
+
+  } finally {
+    client.release();
   }
 };
+
+// ============================================================
+// STK CALLBACK
+// Updates the existing input Payment transaction.
+// ============================================================
 
 export const mpesaStkCallback = async (req, res) => {
+  const client = await pool.connect();
+  let transactionStarted = false;
+
   try {
     const cb = req.body?.Body?.stkCallback;
-    if (!cb) return res.status(400).json({ message: 'Invalid callback' });
 
-    const { CheckoutRequestID, ResultCode, ResultDesc, CallbackMetadata } = cb;
+    if (!cb) {
+      return res.status(400).json({
+        message: 'Invalid STK callback.',
+      });
+    }
+
+    const {
+      CheckoutRequestID,
+      ResultCode,
+      ResultDesc,
+      CallbackMetadata,
+    } = cb;
+
+    if (!CheckoutRequestID) {
+      return res.status(400).json({
+        message: 'Missing CheckoutRequestID.',
+      });
+    }
+
     const items = CallbackMetadata?.Item || [];
-    const get = (name) => items.find((i) => i.Name === name)?.Value;
-    const receipt = get('MpesaReceiptNumber');
 
-    // Update Transactions
-    await pool.query(
-      `UPDATE transactions 
-       SET status = $1, mpesa_receipt = $2, notes = $3
-       WHERE reference = $4`,
-      [ResultCode === 0 ? 'Completed' : 'Failed', receipt || null, ResultDesc, CheckoutRequestID]
+    const get = (name) =>
+      items.find((item) => item.Name === name)?.Value;
+
+    const receipt = get('MpesaReceiptNumber') || null;
+
+    await client.query('BEGIN');
+    transactionStarted = true;
+
+    const transactionRes = await client.query(
+      `SELECT id, input_id, status
+       FROM transactions
+       WHERE checkout_request_id = $1
+       FOR UPDATE`,
+      [CheckoutRequestID]
     );
 
-    // ⭐ Also update the Inputs table (since STK is used for inputs)
-    if (ResultCode === 0) {
-      await pool.query(
-        `UPDATE inputs 
-         SET status = 'Approved', upfront_payment_status = 'Paid', mpesa_receipt = $1 
-         WHERE mpesa_checkout_id = $2`,
-        [receipt, CheckoutRequestID]
+    if (transactionRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      transactionStarted = false;
+
+      console.warn(
+        '[STK Callback] Transaction not found:',
+        CheckoutRequestID
       );
-    } else {
-      await pool.query(
-        `UPDATE inputs 
-         SET upfront_payment_status = 'Failed' 
-         WHERE mpesa_checkout_id = $1`,
-        [CheckoutRequestID]
+
+      return res.json({
+        ResultCode: 0,
+        ResultDesc: 'Accepted',
+      });
+    }
+
+    const transaction = transactionRes.rows[0];
+
+    // Prevent duplicate callback processing.
+    if (['Completed', 'Failed'].includes(transaction.status)) {
+      await client.query('COMMIT');
+      transactionStarted = false;
+
+      return res.json({
+        ResultCode: 0,
+        ResultDesc: 'Callback already processed.',
+      });
+    }
+
+    const successful = Number(ResultCode) === 0;
+
+    await client.query(
+      `UPDATE transactions
+       SET status = $1,
+           mpesa_receipt = $2,
+           mpesa_result_code = $3,
+           callback_processed_at = NOW(),
+           notes = $4
+       WHERE id = $5`,
+      [
+        successful ? 'Completed' : 'Failed',
+        receipt,
+        Number(ResultCode),
+        ResultDesc || null,
+        transaction.id,
+      ]
+    );
+
+    if (transaction.input_id) {
+      await client.query(
+        `UPDATE inputs
+         SET upfront_payment_status = $1,
+             mpesa_receipt = $2
+         WHERE id = $3`,
+        [
+          successful ? 'Paid' : 'Failed',
+          receipt,
+          transaction.input_id,
+        ]
       );
     }
 
-    res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
+    await client.query('COMMIT');
+    transactionStarted = false;
+
+    console.log(
+      `[STK Callback] ${CheckoutRequestID}: ${
+        successful ? 'Completed' : 'Failed'
+      }`
+    );
+
+    return res.json({
+      ResultCode: 0,
+      ResultDesc: 'Accepted',
+    });
+
   } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {}
+    }
+
     console.error('STK Callback Error:', error);
-    res.status(500).end();
+
+    return res.status(500).end();
+
+  } finally {
+    client.release();
   }
 };
 
+// ============================================================
+// M-PESA TIMEOUT CALLBACK
+// Do not mark payment failed automatically.
+// A late result callback may still arrive.
+// ============================================================
+
 export const mpesaTimeout = async (req, res) => {
-  console.log('M-Pesa Timeout:', req.body);
-  res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
+  console.warn('[M-Pesa Timeout Callback]:', req.body);
+
+  return res.json({
+    ResultCode: 0,
+    ResultDesc: 'Accepted',
+  });
 };
 
 // ============================================================
-// Admin Approvals (Placeholders for now)
+// ADMIN PAYMENT APPROVALS
 // ============================================================
+
 export const getPendingApprovals = async (req, res) => {
-  res.json([]);
+  try {
+    const result = await pool.query(
+      `SELECT
+         t.id,
+         t.farmer_id,
+         t.amount,
+         t.date,
+         t.payment_method,
+         t.description,
+         t.status,
+         t.reference,
+         t.mpesa_receipt,
+         f.name AS farmer_name,
+         f.member_no
+
+       FROM transactions t
+       JOIN farmers f ON f.id = t.farmer_id
+
+       WHERE t.status = 'Pending'
+         AND t.type = 'Payment'
+         AND t.input_id IS NULL
+
+       ORDER BY t.date DESC, t.id DESC`
+    );
+
+    return res.json(result.rows);
+
+  } catch (error) {
+    console.error('Pending approvals error:', error);
+
+    return res.status(500).json({
+      message: 'Unable to load pending approvals.',
+    });
+  }
 };
 
+// Approval workflow has not yet been implemented.
 export const approvePayment = async (req, res) => {
-  res.json({ success: true, message: 'Approved' });
+  return res.status(501).json({
+    success: false,
+    message: 'Payment approval workflow has not been implemented yet.',
+  });
 };

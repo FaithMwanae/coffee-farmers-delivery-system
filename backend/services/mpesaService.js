@@ -1,110 +1,425 @@
+
 import axios from 'axios';
+import crypto from 'crypto';
 
-// ✅ FIXED: Now it correctly points to Sandbox when MPESA_ENV is 'sandbox'
-const BASE_URL = process.env.MPESA_ENV === 'production' 
-  ? 'https://api.safaricom.co.ke' 
-  : 'https://sandbox.safaricom.co.ke';
+// ============================================
+// MPESA CONFIGURATION
+// ============================================
 
-// Helper: Generate OAuth Token
-const getAccessToken = async () => {
+// Keep MPESA_ENV=sandbox in your Render environment
+// while testing. Production requires separate approval
+// and production credentials.
+
+const BASE_URL =
+  process.env.MPESA_ENV === 'production'
+    ? 'https://api.safaricom.co.ke'
+    : 'https://sandbox.safaricom.co.ke';
+
+const http = axios.create({
+  baseURL: BASE_URL,
+  timeout: 30000,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+// ============================================
+// ENVIRONMENT VALIDATION
+// ============================================
+
+const requireEnv = (variables) => {
+  const missing = variables.filter(
+    (variable) => !process.env[variable]
+  );
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing M-Pesa environment variables: ${missing.join(', ')}`
+    );
+  }
+};
+
+// ============================================
+// SAFARICOM ERROR HANDLING
+// Preserve original API response details
+// ============================================
+
+const handleDarajaError = (error, defaultMessage) => {
+  const apiResponse = error.response?.data;
+
+  console.error(
+    'Safaricom API Error:',
+    JSON.stringify(apiResponse || error.message, null, 2)
+  );
+
+  const message =
+    apiResponse?.errorMessage ||
+    apiResponse?.ResponseDescription ||
+    apiResponse?.CustomerMessage ||
+    error.message ||
+    defaultMessage;
+
+  const enhancedError = new Error(message);
+
+  enhancedError.response = error.response;
+  enhancedError.code = error.code;
+  enhancedError.status = error.response?.status;
+  enhancedError.data = apiResponse;
+
+  return enhancedError;
+};
+
+// ============================================
+// PHONE NUMBER VALIDATION
+// ============================================
+
+export const cleanPhoneNumber = (phone) => {
+  let cleanPhone = String(phone || '').replace(/\D/g, '');
+
+  if (cleanPhone.startsWith('0')) {
+    cleanPhone = '254' + cleanPhone.slice(1);
+  }
+
+  if (cleanPhone.startsWith('7') || cleanPhone.startsWith('1')) {
+    cleanPhone = '254' + cleanPhone;
+  }
+
+  if (!/^254[17]\d{8}$/.test(cleanPhone)) {
+    throw new Error(
+      'Invalid Kenyan M-Pesa phone number. Use 07XXXXXXXX or 2547XXXXXXXX.'
+    );
+  }
+
+  return cleanPhone;
+};
+
+// ============================================
+// AMOUNT VALIDATION
+// ============================================
+
+export const validateAmount = (amount) => {
+  const value = Number(amount);
+
+  if (
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value <= 0
+  ) {
+    throw new Error(
+      'Payment amount must be a positive whole number.'
+    );
+  }
+
+  return value;
+};
+
+// ============================================
+// GENERATE OAUTH ACCESS TOKEN
+// ============================================
+
+export const getAccessToken = async () => {
+  requireEnv([
+    'MPESA_CONSUMER_KEY',
+    'MPESA_CONSUMER_SECRET',
+  ]);
+
   const consumerKey = process.env.MPESA_CONSUMER_KEY;
   const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
-  const auth = Buffer.from(`${consumerKey}:${consumerSecret}`).toString('base64');
-  
-  const res = await axios.get(`${BASE_URL}/oauth/v1/generate?grant_type=client_credentials`, {
-    headers: { Authorization: `Basic ${auth}` },
-  });
-  return res.data.access_token;
-};
 
-// ============================================
-// 1. B2C (SENDING MONEY TO FARMERS)
-// ============================================
-export const initiateB2C = async ({ phone, amount, remarks, occasion }) => {
+  const auth = Buffer.from(
+    `${consumerKey}:${consumerSecret}`
+  ).toString('base64');
+
   try {
-    const accessToken = await getAccessToken();
-    const shortcode = process.env.MPESA_B2C_SHORTCODE;
-    const initiatorName = process.env.MPESA_INITIATOR_NAME;
-    const securityCredential = process.env.MPESA_SECURITY_CREDENTIAL;
-
-    // Clean phone (must be 2547XXXXXXXX or 2541XXXXXXXX)
-    let cleanPhone = String(phone).replace(/\D/g, '');
-    if (cleanPhone.startsWith('0')) cleanPhone = '254' + cleanPhone.slice(1);
-
-    const payload = {
-      OriginatorConversationID: `B2C-${Date.now()}`,
-      InitiatorName: initiatorName,
-      SecurityCredential: securityCredential,
-      CommandID: 'BusinessPayment',
-      Amount: Math.round(Number(amount)),
-      PartyA: shortcode,
-      PartyB: cleanPhone,
-      Remarks: remarks || 'Payout',
-      QueueTimeOutURL: process.env.MPESA_B2C_TIMEOUT_URL,
-      ResultURL: process.env.MPESA_B2C_RESULT_URL,
-      Occasion: occasion || 'Payout',
-    };
-
-    const response = await axios.post(
-      `${BASE_URL}/mpesa/b2c/v1/paymentrequest`,
-      payload,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
+    const response = await http.get(
+      '/oauth/v1/generate?grant_type=client_credentials',
+      {
+        headers: {
+          Authorization: `Basic ${auth}`,
+        },
+      }
     );
 
-    return response.data;
+    if (!response.data?.access_token) {
+      throw new Error(
+        'Safaricom did not return an access token.'
+      );
+    }
+
+    return response.data.access_token;
+
   } catch (error) {
-    console.error('B2C Error:', error.response?.data || error.message);
-    throw error;
+    throw handleDarajaError(
+      error,
+      'Failed to authenticate with Safaricom.'
+    );
   }
 };
 
 // ============================================
-// 2. STK PUSH (COLLECTING MONEY FOR INPUTS)
+// GENERATE STK TIMESTAMP (EAT)
 // ============================================
-export const initiateStkPush = async ({ phone, amount, accountReference, description }) => {
+
+export const generateTimestamp = () => {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date());
+
+  const values = {};
+
+  for (const part of parts) {
+    values[part.type] = part.value;
+  }
+
+  return (
+    values.year +
+    values.month +
+    values.day +
+    values.hour +
+    values.minute +
+    values.second
+  );
+};
+
+// ============================================
+// 1. B2C - PAY FARMERS
+// ============================================
+
+export const initiateB2C = async ({
+  phone,
+  amount,
+  remarks,
+  occasion,
+}) => {
+  requireEnv([
+    'MPESA_B2C_SHORTCODE',
+    'MPESA_INITIATOR_NAME',
+    'MPESA_SECURITY_CREDENTIAL',
+    'MPESA_B2C_TIMEOUT_URL',
+    'MPESA_B2C_RESULT_URL',
+  ]);
+
+  const cleanPhone = cleanPhoneNumber(phone);
+  const paymentAmount = validateAmount(amount);
+
+  const accessToken = await getAccessToken();
+
+  const payload = {
+    InitiatorName: process.env.MPESA_INITIATOR_NAME,
+
+    SecurityCredential:
+      process.env.MPESA_SECURITY_CREDENTIAL,
+
+    CommandID: 'BusinessPayment',
+
+    Amount: paymentAmount,
+
+    PartyA: process.env.MPESA_B2C_SHORTCODE,
+
+    PartyB: cleanPhone,
+
+    Remarks:
+      remarks || 'Kaliluni Farmer Payment',
+
+    QueueTimeOutURL:
+      process.env.MPESA_B2C_TIMEOUT_URL,
+
+    ResultURL:
+      process.env.MPESA_B2C_RESULT_URL,
+
+    Occasion:
+      occasion || 'Coffee Payment',
+  };
+
   try {
-    const accessToken = await getAccessToken();
-    const shortcode = process.env.MPESA_STK_SHORTCODE || '174379';
-    const passkey = process.env.MPESA_PASSKEY;
-    const callbackURL = process.env.MPESA_CALLBACK_URL;
-
-    // Generate EAT Timestamp (UTC+3)
-    const now = new Date();
-    const eatDate = new Date(now.getTime() + (3 * 60 * 60 * 1000));
-    const timestamp = eatDate.toISOString().replace(/[-T:.Z]/g, '').slice(0, 14);
-    
-    // Generate Password
-    const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64');
-
-    // Clean phone
-    let cleanPhone = String(phone).replace(/\D/g, '');
-    if (cleanPhone.startsWith('0')) cleanPhone = '254' + cleanPhone.slice(1);
-
-    const payload = {
-      BusinessShortCode: shortcode,
-      Password: password,
-      Timestamp: timestamp,
-      TransactionType: 'CustomerPayBillOnline',
-      Amount: Math.round(Number(amount)),
-      PartyA: cleanPhone,
-      PartyB: shortcode,
-      PhoneNumber: cleanPhone,
-      CallBackURL: callbackURL,
-      AccountReference: accountReference || 'KFCS Input',
-      TransactionDesc: description || 'Payment for farm inputs',
-    };
-
-    console.log('Sending STK Push Payload:', payload);
-
-    const response = await axios.post(
-      `${BASE_URL}/mpesa/stkpush/v1/processrequest`,
+    const response = await http.post(
+      '/mpesa/b2c/v1/paymentrequest',
       payload,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      }
     );
 
+    console.log('B2C request submitted:', {
+      responseCode: response.data?.ResponseCode,
+      conversationID: response.data?.ConversationID,
+      originatorConversationID:
+        response.data?.OriginatorConversationID,
+      responseDescription:
+        response.data?.ResponseDescription,
+    });
+
+    if (
+      response.data?.ResponseCode !== undefined &&
+      String(response.data.ResponseCode) !== '0'
+    ) {
+      throw new Error(
+        response.data.ResponseDescription ||
+        'Safaricom rejected the B2C request.'
+      );
+    }
+
     return response.data;
+
   } catch (error) {
-    console.error('STK Push Error Details:', error.response?.data || error.message);
-    throw error;
+    throw handleDarajaError(
+      error,
+      'Unable to initiate farmer M-Pesa payment.'
+    );
   }
 };
+
+// ============================================
+// 2. STK PUSH - FARM INPUT PAYMENTS
+// ============================================
+
+export const initiateStkPush = async ({
+  phone,
+  amount,
+  accountReference,
+  description,
+}) => {
+  requireEnv([
+    'MPESA_PASSKEY',
+    'MPESA_CALLBACK_URL',
+  ]);
+
+  const shortcode =
+    process.env.MPESA_STK_SHORTCODE || '174379';
+
+  const cleanPhone = cleanPhoneNumber(phone);
+  const paymentAmount = validateAmount(amount);
+
+  const timestamp = generateTimestamp();
+
+  const accessToken = await getAccessToken();
+
+  const password = Buffer.from(
+    `${shortcode}${process.env.MPESA_PASSKEY}${timestamp}`
+  ).toString('base64');
+
+  const payload = {
+    BusinessShortCode: shortcode,
+
+    Password: password,
+
+    Timestamp: timestamp,
+
+    TransactionType: 'CustomerPayBillOnline',
+
+    Amount: paymentAmount,
+
+    PartyA: cleanPhone,
+
+    PartyB: shortcode,
+
+    PhoneNumber: cleanPhone,
+
+    CallBackURL: process.env.MPESA_CALLBACK_URL,
+
+    AccountReference:
+      String(accountReference || 'KFCS INPUT').slice(0, 12),
+
+    TransactionDesc:
+      String(
+        description || 'Kaliluni Farm Inputs Payment'
+      ).slice(0, 13),
+  };
+
+  try {
+    const response = await http.post(
+      '/mpesa/stkpush/v1/processrequest',
+      payload,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      }
+    );
+
+    console.log('STK Push response:', {
+      responseCode: response.data?.ResponseCode,
+      checkoutRequestID:
+        response.data?.CheckoutRequestID,
+      merchantRequestID:
+        response.data?.MerchantRequestID,
+      customerMessage:
+        response.data?.CustomerMessage,
+    });
+
+    if (
+      response.data?.ResponseCode !== undefined &&
+      String(response.data.ResponseCode) !== '0'
+    ) {
+      throw new Error(
+        response.data.ResponseDescription ||
+        'Safaricom rejected the STK request.'
+      );
+    }
+
+    if (!response.data?.CheckoutRequestID) {
+      throw new Error(
+        'Safaricom did not return a CheckoutRequestID.'
+      );
+    }
+
+    return response.data;
+
+  } catch (error) {
+    throw handleDarajaError(
+      error,
+      'Unable to initiate farm input payment.'
+    );
+  }
+};
+
+// ============================================
+// 3. GENERATE INTERNAL PAYMENT REFERENCE
+// ============================================
+
+export const generatePaymentReference = (prefix = 'PAY') => {
+  return `${prefix}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+};
+
+// ============================================
+// 4. CHECK CONFIGURATION
+// ============================================
+
+export const getMpesaEnvironment = () => ({
+  environment:
+    process.env.MPESA_ENV === 'production'
+      ? 'production'
+      : 'sandbox',
+
+  baseUrl: BASE_URL,
+
+  stkShortcode:
+    process.env.MPESA_STK_SHORTCODE || '174379',
+
+  b2cConfigured: [
+    'MPESA_B2C_SHORTCODE',
+    'MPESA_INITIATOR_NAME',
+    'MPESA_SECURITY_CREDENTIAL',
+    'MPESA_B2C_TIMEOUT_URL',
+    'MPESA_B2C_RESULT_URL',
+  ].every((variable) => Boolean(process.env[variable])),
+
+  stkConfigured: [
+    'MPESA_PASSKEY',
+    'MPESA_CALLBACK_URL',
+  ].every((variable) => Boolean(process.env[variable])),
+
+  credentialsConfigured: [
+    'MPESA_CONSUMER_KEY',
+    'MPESA_CONSUMER_SECRET',
+  ].every((variable) => Boolean(process.env[variable])),
+});
