@@ -1,15 +1,11 @@
 
+import 'dotenv/config';
+
 import express from 'express';
 import cors from 'cors';
 import morgan from 'morgan';
-import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-
-// ============================================
-// LOAD ENVIRONMENT VARIABLES
-// ============================================
-dotenv.config();
 
 // ============================================
 // ROUTE IMPORTS
@@ -25,9 +21,6 @@ import formsRoutes from './routes/formsRoutes.js';
 import verifyRoutes from './routes/verifyRoutes.js';
 import inputRoutes from './routes/inputRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
-import mpesaRoutes from './routes/mpesaRoutes.js';
-
-// SMS notification routes
 import notificationRoutes from './routes/notificationRoutes.js';
 
 // ============================================
@@ -56,10 +49,8 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 // ============================================
-// MIDDLEWARE
+// CORS CONFIGURATION
 // ============================================
-
-// Allowed frontend origins
 const allowedOrigins = [
   'http://localhost:5173',
   'http://localhost:3000',
@@ -69,23 +60,15 @@ const allowedOrigins = [
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests without an origin
       if (!origin) {
         return callback(null, true);
       }
 
-      // Allow configured origins
-      if (allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-
-      // Allow Vercel deployments
-      if (/\.vercel\.app$/.test(origin)) {
-        return callback(null, true);
-      }
-
-      // Allow Render services
-      if (/\.onrender\.com$/.test(origin)) {
+      if (
+        allowedOrigins.includes(origin) ||
+        /\.vercel\.app$/.test(origin) ||
+        /\.onrender\.com$/.test(origin)
+      ) {
         return callback(null, true);
       }
 
@@ -97,11 +80,11 @@ app.use(
   })
 );
 
-// Parse incoming requests
+// ============================================
+// REQUEST PARSING AND LOGGING
+// ============================================
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-
-// HTTP request logging
 app.use(morgan('dev'));
 
 // ============================================
@@ -116,7 +99,7 @@ app.use(
 // HEALTH CHECK
 // ============================================
 app.get('/', (req, res) => {
-  res.json({
+  res.status(200).json({
     success: true,
     message: 'Kaliluni Coffee Farmers Delivery System API',
     version: '1.0.0',
@@ -126,6 +109,7 @@ app.get('/', (req, res) => {
         ? 'Brevo HTTP API enabled'
         : 'Email disabled',
       sms: 'Configured separately',
+      payments: 'M-Pesa handled through payment routes',
     },
 
     endpoints: {
@@ -139,7 +123,6 @@ app.get('/', (req, res) => {
       forms: '/api/forms',
       verify: '/api/verify',
       payments: '/api/payments',
-      mpesa: '/api/mpesa',
       notifications: '/api/notifications',
       smsTest: '/api/notifications/test-sms',
       uploads: '/api/uploads',
@@ -148,7 +131,7 @@ app.get('/', (req, res) => {
 });
 
 // ============================================
-// ROUTES
+// APPLICATION ROUTES
 // ============================================
 
 // Authentication
@@ -178,9 +161,8 @@ app.use('/api/staff/inputs', inputRoutes);
 // Remaining staff routes
 app.use('/api/staff', staffRoutes);
 
-// Payments and M-Pesa
+// Payments and M-Pesa callbacks
 app.use('/api/payments', paymentRoutes);
-app.use('/api/mpesa', mpesaRoutes);
 
 // SMS notifications
 app.use('/api/notifications', notificationRoutes);
@@ -196,12 +178,10 @@ app.use(errorHandler);
 // ============================================
 const startServer = async () => {
   try {
-    // Initialize Brevo email service
     await initEmailService();
-
   } catch (err) {
     console.error(
-      '❌ Brevo email initialization failed:',
+      'Brevo email initialization failed:',
       err.message
     );
   }
@@ -213,7 +193,7 @@ const startServer = async () => {
   ) {
     console.error('');
     console.error('--------------------------------------------');
-    console.error('⚠️ PRODUCTION RUNNING WITHOUT EMAIL');
+    console.error('PRODUCTION RUNNING WITHOUT EMAIL');
     console.error('Password reset emails may not work.');
     console.error(
       'Check BREVO_API_KEY, EMAIL_FROM and EMAIL_FROM_NAME.'
@@ -233,6 +213,8 @@ const startServer = async () => {
       `Environment: ${process.env.NODE_ENV || 'development'}`
     );
     console.log('Delivery routes: /api/staff/deliveries');
+    console.log('Input routes: /api/staff/inputs');
+    console.log('Payment routes: /api/payments');
     console.log('SMS routes: /api/notifications');
     console.log(
       `Email service: ${
@@ -250,6 +232,8 @@ const startServer = async () => {
 // HANDLE SERVER STARTUP ERRORS
 // ============================================
 startServer().catch((err) => {
-  console.error('❌ Server startup failed:', err);
+  console.error('Server startup failed:', err);
   process.exit(1);
 });
+
+export default app;

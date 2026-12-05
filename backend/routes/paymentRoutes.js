@@ -21,8 +21,10 @@ const router = express.Router();
 
 // ============================================================
 // PUBLIC ROUTES — SAFARICOM CALLBACKS
-// These MUST remain before authentication middleware.
+// These must remain BEFORE authentication middleware.
 // ============================================================
+
+
 
 router.post('/mpesa/b2c-callback', mpesaB2CCallback);
 
@@ -39,7 +41,7 @@ router.use(authenticate);
 router.use(allowRoles('staff', 'admin'));
 
 // ============================================================
-// PAYMENT SCHEDULE & HISTORY
+// PAYMENT SCHEDULE AND HISTORY
 // ============================================================
 
 router.get('/schedule', getPaymentSchedule);
