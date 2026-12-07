@@ -79,7 +79,10 @@ export const cleanPhoneNumber = (phone) => {
     cleanPhone = '254' + cleanPhone.slice(1);
   }
 
-  if (cleanPhone.startsWith('7') || cleanPhone.startsWith('1')) {
+  if (
+    cleanPhone.startsWith('7') ||
+    cleanPhone.startsWith('1')
+  ) {
     cleanPhone = '254' + cleanPhone;
   }
 
@@ -377,7 +380,7 @@ export const initiateStkPush = async ({
 // 3. STK QUERY - CHECK EXISTING PAYMENT STATUS
 // ============================================
 
-export const initiateStkQuery = async (checkoutRequestId) => {
+export const queryStkPush = async (checkoutRequestId) => {
   if (
     !checkoutRequestId ||
     typeof checkoutRequestId !== 'string' ||
