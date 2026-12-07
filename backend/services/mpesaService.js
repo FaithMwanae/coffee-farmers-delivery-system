@@ -6,8 +6,8 @@ import crypto from 'crypto';
 // MPESA CONFIGURATION
 // ============================================
 
-// Keep MPESA_ENV=sandbox in your Render environment
-// while testing. Production requires separate approval
+// Keep MPESA_ENV=sandbox while testing.
+// Production requires separate approval
 // and production credentials.
 
 const BASE_URL =
@@ -41,7 +41,6 @@ const requireEnv = (variables) => {
 
 // ============================================
 // SAFARICOM ERROR HANDLING
-// Preserve original API response details
 // ============================================
 
 const handleDarajaError = (error, defaultMessage) => {
@@ -282,7 +281,6 @@ export const initiateB2C = async ({
 // 2. STK PUSH - FARM INPUT PAYMENTS
 // ============================================
 
-
 export const initiateStkPush = async ({
   phone,
   amount,
@@ -327,7 +325,6 @@ export const initiateStkPush = async ({
   };
 
   try {
-    // Diagnostic: verify the callback URL sent to Daraja.
     console.log('STK CALLBACK URL:', payload.CallBackURL);
 
     const response = await http.post(
@@ -376,9 +373,76 @@ export const initiateStkPush = async ({
   }
 };
 
+// ============================================
+// 3. STK QUERY - CHECK EXISTING PAYMENT STATUS
+// ============================================
+
+export const initiateStkQuery = async (checkoutRequestId) => {
+  if (
+    !checkoutRequestId ||
+    typeof checkoutRequestId !== 'string' ||
+    !checkoutRequestId.trim()
+  ) {
+    throw new Error(
+      'A valid CheckoutRequestID is required.'
+    );
+  }
+
+  requireEnv(['MPESA_PASSKEY']);
+
+  const shortcode =
+    process.env.MPESA_STK_SHORTCODE || '174379';
+
+  const passkey = process.env.MPESA_PASSKEY;
+
+  const timestamp = generateTimestamp();
+
+  const password = Buffer.from(
+    `${shortcode}${passkey}${timestamp}`
+  ).toString('base64');
+
+  const accessToken = await getAccessToken();
+
+  const payload = {
+    BusinessShortCode: shortcode,
+    Password: password,
+    Timestamp: timestamp,
+    CheckoutRequestID: checkoutRequestId.trim(),
+  };
+
+  try {
+    console.log('Initiating STK Query:', {
+      checkoutRequestId: checkoutRequestId.trim(),
+      shortcode,
+      environment:
+        process.env.MPESA_ENV || 'sandbox',
+    });
+
+    const response = await http.post(
+      '/mpesa/stkpushquery/v1/query',
+      payload,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
+
+    console.log('STK QUERY RESPONSE:', response.data);
+
+    return response.data;
+
+  } catch (error) {
+    throw handleDarajaError(
+      error,
+      'Unable to query M-Pesa STK transaction.'
+    );
+  }
+};
 
 // ============================================
-// 3. GENERATE INTERNAL PAYMENT REFERENCE
+// 4. GENERATE INTERNAL PAYMENT REFERENCE
 // ============================================
 
 export const generatePaymentReference = (prefix = 'PAY') => {
@@ -386,7 +450,7 @@ export const generatePaymentReference = (prefix = 'PAY') => {
 };
 
 // ============================================
-// 4. CHECK CONFIGURATION
+// 5. CHECK MPESA CONFIGURATION
 // ============================================
 
 export const getMpesaEnvironment = () => ({

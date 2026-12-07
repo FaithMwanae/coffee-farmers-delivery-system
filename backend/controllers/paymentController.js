@@ -1,9 +1,9 @@
-
-import pool from '../config/pool.js';
-
 import {
+
+  
   initiateB2C,
   initiateStkPush,
+  queryStkPush,
 } from '../services/mpesaService.js';
 
 // ============================================================
@@ -1188,9 +1188,103 @@ export const mpesaTimeout = async (req, res) => {
   });
 };
 
+
+ // ============================================================
+ // POST /api/payments/query/stk
+ // CHECK EXISTING STK PAYMENT STATUS
+ // ============================================================
+
+export const stkQuery = async (req, res) => {
+  const { transactionId } = req.body;
+
+  if (
+    !Number.isInteger(Number(transactionId)) ||
+    Number(transactionId) <= 0
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'A valid transaction ID is required.',
+    });
+  }
+
+  try {
+    // Find the existing STK transaction.
+    const result = await pool.query(
+      `SELECT
+         id,
+         input_id,
+         amount,
+         status,
+         checkout_request_id,
+         payment_method
+       FROM transactions
+       WHERE id = $1
+         AND type = 'Payment'
+         AND input_id IS NOT NULL
+         AND payment_method = 'M-Pesa STK'
+       LIMIT 1`,
+      [Number(transactionId)]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'STK payment transaction not found.',
+      });
+    }
+
+    const transaction = result.rows[0];
+
+    if (!transaction.checkout_request_id) {
+      return res.status(400).json({
+        success: false,
+        message: 'This transaction has no CheckoutRequestID.',
+      });
+    }
+
+    if (['Completed', 'Failed'].includes(transaction.status)) {
+      return res.json({
+        success: true,
+        message: 'Transaction already has a final status.',
+        transaction,
+      });
+    }
+
+    // Ask Safaricom about the existing payment.
+    const darajaResponse = await queryStkPush(
+      transaction.checkout_request_id
+    );
+
+    // Do not mark the payment Paid based only on
+    // ResponseCode = 0. That only confirms the query request.
+    return res.json({
+      success: true,
+      message: 'STK Query submitted successfully.',
+      transactionId: transaction.id,
+      inputId: transaction.input_id,
+      checkoutRequestId: transaction.checkout_request_id,
+      currentDatabaseStatus: transaction.status,
+      darajaResponse,
+    });
+
+  } catch (error) {
+    console.error(
+      '[STK Query Controller Error]:',
+      error.response?.data || error.message
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to query the M-Pesa transaction.',
+      details: error.response?.data || error.message,
+    });
+  }
+};
+
 // ============================================================
 // GET /api/payments/pending-approvals
 // ============================================================
+
 
 export const getPendingApprovals = async (req, res) => {
   try {

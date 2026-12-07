@@ -10,6 +10,7 @@ import {
   mpesaTimeout,
   collectViaStk,
   mpesaStkCallback,
+  stkQuery,
   getPaymentSchedule,
   getReleasedPayments,
   bulkReleasePayments,
@@ -21,15 +22,11 @@ const router = express.Router();
 
 // ============================================================
 // PUBLIC ROUTES — SAFARICOM CALLBACKS
-// These must remain BEFORE authentication middleware.
+// Keep these BEFORE authentication middleware.
 // ============================================================
 
-
-
 router.post('/mpesa/b2c-callback', mpesaB2CCallback);
-
 router.post('/mpesa/timeout', mpesaTimeout);
-
 router.post('/mpesa/stk-callback', mpesaStkCallback);
 
 // ============================================================
@@ -37,7 +34,6 @@ router.post('/mpesa/stk-callback', mpesaStkCallback);
 // ============================================================
 
 router.use(authenticate);
-
 router.use(allowRoles('staff', 'admin'));
 
 // ============================================================
@@ -45,7 +41,6 @@ router.use(allowRoles('staff', 'admin'));
 // ============================================================
 
 router.get('/schedule', getPaymentSchedule);
-
 router.get('/released', getReleasedPayments);
 
 // ============================================================
@@ -53,14 +48,19 @@ router.get('/released', getReleasedPayments);
 // ============================================================
 
 router.post('/release/:farmerId', releasePayment);
-
 router.post('/bulk', bulkReleasePayments);
 
 // ============================================================
-// FARMER INPUT PAYMENT COLLECTION — STK PUSH
+// INPUT PAYMENT COLLECTION — STK PUSH
 // ============================================================
 
 router.post('/collect/stk', collectViaStk);
+
+// ============================================================
+// STK QUERY — CHECK EXISTING PAYMENT STATUS
+// ============================================================
+
+router.post('/query/stk', stkQuery);
 
 // ============================================================
 // PAYMENT APPROVALS
