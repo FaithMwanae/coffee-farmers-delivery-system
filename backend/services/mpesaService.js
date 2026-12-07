@@ -282,6 +282,7 @@ export const initiateB2C = async ({
 // 2. STK PUSH - FARM INPUT PAYMENTS
 // ============================================
 
+
 export const initiateStkPush = async ({
   phone,
   amount,
@@ -309,26 +310,16 @@ export const initiateStkPush = async ({
 
   const payload = {
     BusinessShortCode: shortcode,
-
     Password: password,
-
     Timestamp: timestamp,
-
     TransactionType: 'CustomerPayBillOnline',
-
     Amount: paymentAmount,
-
     PartyA: cleanPhone,
-
     PartyB: shortcode,
-
     PhoneNumber: cleanPhone,
-
     CallBackURL: process.env.MPESA_CALLBACK_URL,
-
     AccountReference:
       String(accountReference || 'KFCS INPUT').slice(0, 12),
-
     TransactionDesc:
       String(
         description || 'Kaliluni Farm Inputs Payment'
@@ -336,6 +327,9 @@ export const initiateStkPush = async ({
   };
 
   try {
+    // Diagnostic: verify the callback URL sent to Daraja.
+    console.log('STK CALLBACK URL:', payload.CallBackURL);
+
     const response = await http.post(
       '/mpesa/stkpush/v1/processrequest',
       payload,
@@ -381,6 +375,7 @@ export const initiateStkPush = async ({
     );
   }
 };
+
 
 // ============================================
 // 3. GENERATE INTERNAL PAYMENT REFERENCE
