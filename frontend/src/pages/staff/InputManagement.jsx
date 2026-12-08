@@ -84,9 +84,9 @@ const InputManagement = () => {
       });
   }, []);
 
-  // ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
-  // NEW: POLL FOR STK PAYMENT CONFIRMATION
-  // ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+  // ============================================
+  // POLL FOR STK PAYMENT CONFIRMATION
+  // ============================================
   useEffect(() => {
     if (!stkSent || !issuedInput?.id) return;
 
@@ -98,7 +98,6 @@ const InputManagement = () => {
       try {
         const status = await paymentApi.queryStkPayment(issuedInput.id);
 
-        // Database may already be updated by the callback
         const dbStatus = status?.currentDatabaseStatus;
         if (dbStatus === 'Completed') {
           clearInterval(pollInterval);
@@ -118,10 +117,19 @@ const InputManagement = () => {
           return;
         }
 
-        // Otherwise check Safaricom directly
         const daraja = status?.darajaResponse || {};
         const resultCode = String(daraja.ResultCode || '');
-        const resultDesc = daraja.ResultDesc || daraja.errorMessage || '';
+        const errorCode = String(daraja.errorCode || '');
+
+        // 500.002.1001 = Safaricom still processing, keep polling
+        if (errorCode === '500.002.1001') {
+          console.log(`Poll ${attempts}: Still processing (Safaricom busy)...`);
+          if (attempts >= maxAttempts) {
+            clearInterval(pollInterval);
+            toast.warning('⏰ Status check timed out. Please verify on the Transactions page.');
+          }
+          return;
+        }
 
         if (resultCode === '0') {
           clearInterval(pollInterval);
@@ -147,18 +155,14 @@ const InputManagement = () => {
           setStkSent(false);
           return;
         }
-
-        if (resultCode && resultCode !== '1037' && !['0', '1032'].includes(resultCode)) {
-          // 500.001.1001 is common when user hasn't responded yet — keep polling
-          if (resultDesc && !resultDesc.includes('still under processing')) {
-            clearInterval(pollInterval);
-            toast.error(`❌ Payment failed: ${resultDesc}`);
-            setStkSent(false);
-            return;
-          }
-        }
       } catch (err) {
-        console.error('STK poll error:', err);
+        // Also catch 500.002.1001 returned as an HTTP error
+        const errCode = err.response?.data?.details?.errorCode;
+        if (errCode === '500.002.1001') {
+          console.log(`Poll ${attempts}: Still processing (caught 500.002.1001)...`);
+        } else {
+          console.error('STK poll error:', err);
+        }
       }
 
       if (attempts >= maxAttempts) {
@@ -169,7 +173,6 @@ const InputManagement = () => {
 
     return () => clearInterval(pollInterval);
   }, [stkSent, issuedInput?.id]);
-  // ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
 
   // ============================================
   // CALCULATIONS
@@ -1055,8 +1058,8 @@ const InputManagement = () => {
       </Modal>
     </Container>
   );
-
 };
+
 
 
 export default InputManagement;
