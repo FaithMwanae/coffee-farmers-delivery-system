@@ -49,6 +49,9 @@ const InputManagement = () => {
   const [issuedInput, setIssuedInput] = useState(null);
   const [stkSent, setStkSent] = useState(false);
 
+  // ⭐ Store the transaction ID returned by collectMpesa
+  const [issuedTransactionId, setIssuedTransactionId] = useState(null);
+
   // ============================================
   // LOAD INPUTS
   // ============================================
@@ -88,7 +91,8 @@ const InputManagement = () => {
   // POLL FOR STK PAYMENT CONFIRMATION
   // ============================================
   useEffect(() => {
-    if (!stkSent || !issuedInput?.id) return;
+    // ⭐ Use issuedTransactionId instead of issuedInput.id
+    if (!stkSent || !issuedTransactionId) return;
 
     let attempts = 0;
     const maxAttempts = 12; // 60 seconds
@@ -96,7 +100,7 @@ const InputManagement = () => {
     const pollInterval = setInterval(async () => {
       attempts++;
       try {
-        const status = await paymentApi.queryStkPayment(issuedInput.id);
+        const status = await paymentApi.queryStkPayment(issuedTransactionId);
 
         const dbStatus = status?.currentDatabaseStatus;
         if (dbStatus === 'Completed') {
@@ -105,6 +109,7 @@ const InputManagement = () => {
           setShowModal(false);
           setSelected(null);
           setIssuedInput(null);
+          setIssuedTransactionId(null);
           setStkSent(false);
           loadData();
           return;
@@ -113,6 +118,7 @@ const InputManagement = () => {
           clearInterval(pollInterval);
           toast.error('❌ Payment failed. Please retry or use another method.');
           setStkSent(false);
+          setIssuedTransactionId(null);
           loadData();
           return;
         }
@@ -137,6 +143,7 @@ const InputManagement = () => {
           setShowModal(false);
           setSelected(null);
           setIssuedInput(null);
+          setIssuedTransactionId(null);
           setStkSent(false);
           loadData();
           return;
@@ -146,6 +153,7 @@ const InputManagement = () => {
           clearInterval(pollInterval);
           toast.error('❌ Farmer cancelled the prompt or it timed out.');
           setStkSent(false);
+          setIssuedTransactionId(null);
           return;
         }
 
@@ -153,10 +161,10 @@ const InputManagement = () => {
           clearInterval(pollInterval);
           toast.error('❌ Insufficient M-Pesa balance.');
           setStkSent(false);
+          setIssuedTransactionId(null);
           return;
         }
       } catch (err) {
-        // Also catch 500.002.1001 returned as an HTTP error
         const errCode = err.response?.data?.details?.errorCode;
         if (errCode === '500.002.1001') {
           console.log(`Poll ${attempts}: Still processing (caught 500.002.1001)...`);
@@ -172,7 +180,7 @@ const InputManagement = () => {
     }, 5000);
 
     return () => clearInterval(pollInterval);
-  }, [stkSent, issuedInput?.id]);
+  }, [stkSent, issuedTransactionId]);
 
   // ============================================
   // CALCULATIONS
@@ -218,6 +226,7 @@ const InputManagement = () => {
     setPaymentMethod('Cash');
     setReference('');
     setIssuedInput(null);
+    setIssuedTransactionId(null);
     setStkSent(false);
     setShowModal(true);
   };
@@ -230,6 +239,7 @@ const InputManagement = () => {
     setShowModal(false);
     setSelected(null);
     setIssuedInput(null);
+    setIssuedTransactionId(null);
     setStkSent(false);
   };
 
@@ -367,6 +377,9 @@ const InputManagement = () => {
         response.CheckoutRequestID ||
         'STK request submitted'
       );
+
+      // ⭐ Save the transaction ID returned by the backend
+      setIssuedTransactionId(response.transactionId);
 
       toast.success(
         'M-Pesa prompt submitted. Waiting for farmer confirmation.'
@@ -1059,7 +1072,5 @@ const InputManagement = () => {
     </Container>
   );
 };
-
-
 
 export default InputManagement;
