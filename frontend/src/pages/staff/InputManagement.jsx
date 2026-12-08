@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from 'react';
 import {
   Container,
@@ -56,9 +55,7 @@ const InputManagement = () => {
   const loadData = async () => {
     try {
       setLoading(true);
-
       const data = await staffApi.getAllInputs();
-
       setInputs(Array.isArray(data) ? data : []);
     } catch (error) {
       console.error('Load inputs error:', error);
@@ -87,6 +84,93 @@ const InputManagement = () => {
       });
   }, []);
 
+  // ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+  // NEW: POLL FOR STK PAYMENT CONFIRMATION
+  // ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+  useEffect(() => {
+    if (!stkSent || !issuedInput?.id) return;
+
+    let attempts = 0;
+    const maxAttempts = 12; // 60 seconds
+
+    const pollInterval = setInterval(async () => {
+      attempts++;
+      try {
+        const status = await paymentApi.queryStkPayment(issuedInput.id);
+
+        // Database may already be updated by the callback
+        const dbStatus = status?.currentDatabaseStatus;
+        if (dbStatus === 'Completed') {
+          clearInterval(pollInterval);
+          toast.success('✅ Payment confirmed. Input is fully paid.');
+          setShowModal(false);
+          setSelected(null);
+          setIssuedInput(null);
+          setStkSent(false);
+          loadData();
+          return;
+        }
+        if (dbStatus === 'Failed') {
+          clearInterval(pollInterval);
+          toast.error('❌ Payment failed. Please retry or use another method.');
+          setStkSent(false);
+          loadData();
+          return;
+        }
+
+        // Otherwise check Safaricom directly
+        const daraja = status?.darajaResponse || {};
+        const resultCode = String(daraja.ResultCode || '');
+        const resultDesc = daraja.ResultDesc || daraja.errorMessage || '';
+
+        if (resultCode === '0') {
+          clearInterval(pollInterval);
+          toast.success('✅ Payment confirmed. Input is fully paid.');
+          setShowModal(false);
+          setSelected(null);
+          setIssuedInput(null);
+          setStkSent(false);
+          loadData();
+          return;
+        }
+
+        if (resultCode === '1037' || resultCode === '1032') {
+          clearInterval(pollInterval);
+          toast.error('❌ Farmer cancelled the prompt or it timed out.');
+          setStkSent(false);
+          return;
+        }
+
+        if (resultCode === '1') {
+          clearInterval(pollInterval);
+          toast.error('❌ Insufficient M-Pesa balance.');
+          setStkSent(false);
+          return;
+        }
+
+        if (resultCode && resultCode !== '1037' && !['0', '1032'].includes(resultCode)) {
+          // 500.001.1001 is common when user hasn't responded yet — keep polling
+          if (resultDesc && !resultDesc.includes('still under processing')) {
+            clearInterval(pollInterval);
+            toast.error(`❌ Payment failed: ${resultDesc}`);
+            setStkSent(false);
+            return;
+          }
+        }
+      } catch (err) {
+        console.error('STK poll error:', err);
+      }
+
+      if (attempts >= maxAttempts) {
+        clearInterval(pollInterval);
+        toast.warning('⏰ Status check timed out. Please verify on the Transactions page.');
+      }
+    }, 5000);
+
+    return () => clearInterval(pollInterval);
+  }, [stkSent, issuedInput?.id]);
+  // ⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐
+
   // ============================================
   // CALCULATIONS
   // ============================================
@@ -105,15 +189,12 @@ const InputManagement = () => {
   const handleStatusUpdate = async (id, status) => {
     try {
       await staffApi.updateInputStatus(id, status);
-
       toast.success(
         `Request ${status.toLowerCase()} successfully.`
       );
-
       await loadData();
     } catch (error) {
       console.error('Input status error:', error);
-
       toast.error(
         error.response?.data?.message ||
         'Failed to update input request.'
@@ -126,19 +207,15 @@ const InputManagement = () => {
   // ============================================
   const openIssueModal = (input) => {
     setSelected(input);
-
     setUnitCost(
       input.defaultPrice != null
         ? String(input.defaultPrice)
         : ''
     );
-
     setPaymentMethod('Cash');
     setReference('');
-
     setIssuedInput(null);
     setStkSent(false);
-
     setShowModal(true);
   };
 
@@ -147,7 +224,6 @@ const InputManagement = () => {
   // ============================================
   const closeModal = () => {
     if (submitting || sendingStk) return;
-
     setShowModal(false);
     setSelected(null);
     setIssuedInput(null);
@@ -188,10 +264,7 @@ const InputManagement = () => {
       return toast.error('Please enter the payment reference.');
     }
 
-    if (
-      paymentMethod === 'M-Pesa STK' &&
-      stkSent
-    ) {
+    if (paymentMethod === 'M-Pesa STK' && stkSent) {
       return toast.error(
         'An STK prompt has already been sent for this input.'
       );
@@ -200,7 +273,6 @@ const InputManagement = () => {
     setSubmitting(true);
 
     try {
-      // Save input and financial records FIRST.
       const result = await staffApi.issueInput(selected.id, {
         unitCost: cost,
         upfrontPercentage: percentage,
@@ -223,10 +295,8 @@ const InputManagement = () => {
       }
 
       setIssuedInput(savedInput);
-
       toast.success('Input issued and financial details saved.');
 
-      // For STK, keep the modal open so staff can send the prompt.
       if (
         paymentMethod === 'M-Pesa STK' &&
         Number(savedInput.upfrontAmount) > 0
@@ -235,15 +305,12 @@ const InputManagement = () => {
         return;
       }
 
-      // Other payment methods finish here.
       setShowModal(false);
       setSelected(null);
       setIssuedInput(null);
-
       await loadData();
     } catch (error) {
       console.error('Issue input error:', error);
-
       toast.error(
         error.response?.data?.message ||
         error.message ||
@@ -272,16 +339,12 @@ const InputManagement = () => {
     }
 
     if (stkSent) {
-      return toast.error(
-        'An STK prompt has already been sent.'
-      );
+      return toast.error('An STK prompt has already been sent.');
     }
 
     setSendingStk(true);
 
     try {
-      // Amount is intentionally NOT sent.
-      // Backend must read upfront_amount from PostgreSQL.
       const response = await paymentApi.collectMpesa({
         farmerId: selected.farmerId,
         inputId: issuedInput.id,
@@ -296,7 +359,6 @@ const InputManagement = () => {
       }
 
       setStkSent(true);
-
       setReference(
         response.checkoutRequestId ||
         response.CheckoutRequestID ||
@@ -310,7 +372,6 @@ const InputManagement = () => {
       await loadData();
     } catch (error) {
       console.error('STK push error:', error);
-
       toast.error(
         error.response?.data?.message ||
         error.message ||
@@ -425,12 +486,8 @@ const InputManagement = () => {
       head: [columns],
       body: rows,
       startY: 30,
-      styles: {
-        fontSize: 7,
-      },
-      headStyles: {
-        fillColor: [40, 167, 69],
-      },
+      styles: { fontSize: 7 },
+      headStyles: { fillColor: [40, 167, 69] },
     });
 
     doc.save(
@@ -603,16 +660,12 @@ const InputManagement = () => {
           <span className="text-success fw-bold">
             {formatCurrency(value)}
           </span>
-
           <br />
-
           <small className="text-muted">
             {row.upfrontPercentage}% (
             {row.upfrontPaymentMethod})
           </small>
-
           <br />
-
           {getPaymentBadge(row.upfrontPaymentStatus)}
         </div>
       ),
@@ -661,7 +714,6 @@ const InputManagement = () => {
                 onClick={() => setTab('requests')}
               >
                 Pending Requests
-
                 {requests.length > 0 && (
                   <Badge bg="danger" className="ms-2">
                     {requests.length}
@@ -1003,6 +1055,8 @@ const InputManagement = () => {
       </Modal>
     </Container>
   );
+
 };
+
 
 export default InputManagement;

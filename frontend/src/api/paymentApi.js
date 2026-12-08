@@ -1,4 +1,3 @@
-
 import client from './client';
 
 export const paymentApi = {
@@ -47,6 +46,14 @@ export const paymentApi = {
       }
     );
 
+    return data;
+  },
+
+  // ⭐ NEW: Query the live status of an STK payment
+  queryStkPayment: async (transactionId) => {
+    const { data } = await client.post('/payments/query/stk', {
+      transactionId,
+    });
     return data;
   },
 

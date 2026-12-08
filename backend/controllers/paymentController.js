@@ -1,9 +1,5 @@
-
-
 import pool from '../config/pool.js';
 import {
-
-  
   initiateB2C,
   initiateStkPush,
   queryStkPush,
@@ -1126,8 +1122,6 @@ export const mpesaB2CCallback = async (req, res) => {
 export const mpesaStkCallback = async (req, res) => {
   console.log('========== STK CALLBACK RECEIVED ==========');
   console.log('Received at:', new Date().toISOString());
-  console.log('Request method:', req.method);
-  console.log('Request path:', req.originalUrl);
   console.log('Body keys:', Object.keys(req.body || {}));
   console.log('Has STK callback:', Boolean(req.body?.Body?.stkCallback));
 
@@ -1141,61 +1135,109 @@ export const mpesaStkCallback = async (req, res) => {
 
     if (!cb) {
       console.warn('[STK Callback] Invalid callback payload.');
-
-      return res.status(400).json({
-        message: 'Invalid STK callback.',
-      });
+      return res.status(400).json({ message: 'Invalid STK callback.' });
     }
 
     console.log('[STK Callback] CheckoutRequestID:', cb.CheckoutRequestID);
     console.log('[STK Callback] ResultCode:', cb.ResultCode);
 
-    // Keep the remaining existing callback logic here.
-    ;
+    const { CheckoutRequestID, ResultCode, ResultDesc, CallbackMetadata } = cb;
+    const items = CallbackMetadata?.Item || [];
+    const getValue = (name) => items.find((i) => i.Name === name)?.Value;
 
-    return res.json({
-      ResultCode: 0,
-      ResultDesc: 'Accepted',
-    });
+    const receipt = getValue('MpesaReceiptNumber');
+    const successful = Number(ResultCode) === 0;
+
+    await client.query('BEGIN');
+    transactionStarted = true;
+
+    // Find the transaction by CheckoutRequestID
+    const txRes = await client.query(
+      `SELECT id, input_id, status
+       FROM transactions
+       WHERE checkout_request_id = $1
+         AND type = 'Payment'
+         AND input_id IS NOT NULL
+       LIMIT 1
+       FOR UPDATE`,
+      [CheckoutRequestID]
+    );
+
+    if (txRes.rows.length > 0) {
+      const transaction = txRes.rows[0];
+
+      await client.query(
+        `UPDATE transactions
+         SET status = $1,
+             mpesa_receipt = $2,
+             notes = $3,
+             callback_processed_at = NOW()
+         WHERE id = $4`,
+        [
+          successful ? 'Completed' : 'Failed',
+          receipt || null,
+          ResultDesc || null,
+          transaction.id,
+        ]
+      );
+
+      // Update the input record
+      if (transaction.input_id) {
+        await client.query(
+          `UPDATE inputs
+           SET upfront_payment_status = $1,
+               upfront_payment_method = 'M-Pesa STK'
+           WHERE id = $2`,
+          [
+            successful ? 'Paid' : 'Failed',
+            transaction.input_id,
+          ]
+        );
+      }
+
+      console.log(
+        `[STK Callback] ${CheckoutRequestID}: ${successful ? 'PAID' : 'FAILED'}`
+      );
+    } else {
+      console.warn(
+        '[STK Callback] No matching transaction for CheckoutRequestID:',
+        CheckoutRequestID
+      );
+    }
+
+    await client.query('COMMIT');
+    transactionStarted = false;
+
+    return res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
 
   } catch (error) {
     if (transactionStarted) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {}
+      try { await client.query('ROLLBACK'); } catch {}
     }
-
     console.error('STK Callback Error:', error);
-
     return res.status(500).end();
-
-   } finally {
+  } finally {
     client?.release();
   }
 };
 
-
 // ============================================================
 // M-PESA TIMEOUT CALLBACK
-
 // ============================================================
 
 export const mpesaTimeout = async (req, res) => {
   console.warn('[M-Pesa Timeout Callback]:', req.body);
 
-  // Do not mark a payment failed just because a timeout
-  // notification arrived. A result callback may arrive later.
   return res.json({
     ResultCode: 0,
     ResultDesc: 'Accepted',
   });
 };
 
-
- // ============================================================
- // POST /api/payments/query/stk
- // CHECK EXISTING STK PAYMENT STATUS
- // ============================================================
+// ============================================================
+// POST /api/payments/query/stk
+// CHECK EXISTING STK PAYMENT STATUS
+// ============================================================
 
 export const stkQuery = async (req, res) => {
   const { transactionId } = req.body;
@@ -1258,8 +1300,6 @@ export const stkQuery = async (req, res) => {
       transaction.checkout_request_id
     );
 
-    // Do not mark the payment Paid based only on
-    // ResponseCode = 0. That only confirms the query request.
     return res.json({
       success: true,
       message: 'STK Query submitted successfully.',
@@ -1287,7 +1327,6 @@ export const stkQuery = async (req, res) => {
 // ============================================================
 // GET /api/payments/pending-approvals
 // ============================================================
-
 
 export const getPendingApprovals = async (req, res) => {
   try {
