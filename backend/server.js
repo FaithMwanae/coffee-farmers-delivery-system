@@ -1,4 +1,3 @@
-
 import 'dotenv/config';
 
 import express from 'express';
@@ -38,6 +37,9 @@ import {
   errorHandler,
   notFound,
 } from './middleware/errorHandler.js';
+
+// ⭐ RECONCILER
+import { startReconciler } from './services/reconciler.js';
 
 // ============================================
 // APPLICATION CONFIGURATION
@@ -186,6 +188,9 @@ const startServer = async () => {
     );
   }
 
+  // ⭐ Start the background STK reconciler
+  startReconciler();
+
   // Production email configuration warning
   if (
     process.env.NODE_ENV === 'production' &&
@@ -223,6 +228,7 @@ const startServer = async () => {
           : 'disabled'
       }`
     );
+    console.log('STK Reconciler: enabled (every 5 minutes)');
     console.log('===========================================');
     console.log('');
   });
