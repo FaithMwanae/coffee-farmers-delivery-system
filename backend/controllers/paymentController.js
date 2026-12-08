@@ -249,8 +249,6 @@ const processCoffeePayout = async ({
   }
 
   // Manual payment methods.
-  // Staff must only select these after actually completing
-  // the corresponding cash or bank transfer.
   if (!mpesa) {
     const completed = await pool.query(
       `UPDATE transactions
@@ -280,14 +278,20 @@ const processCoffeePayout = async ({
       amount: Number(transaction.amount),
       remarks: `Coffee payment for ${farmer.name}`,
       occasion: 'KFCS Payout',
+      // ⭐ NEW: Pass the transaction reference so each payout gets a unique
+      // OriginatorConversationID. This prevents Safaricom from rejecting
+      // the request with "Duplicate OriginatorConversationID".
+      conversationId: internalReference,
     });
 
-    const originatorId = response?.OriginatorConversationID;
+    const originatorId =
+      response?.OriginatorConversationID ||
+      response?.OriginatorConversationId ||
+      internalReference;
+
     const conversationId = response?.ConversationID;
 
-    
     if (!originatorId) {
-      
       await pool.query(
         `UPDATE transactions
          SET notes = $1
@@ -304,7 +308,8 @@ const processCoffeePayout = async ({
         farmerName: farmer.name,
         amount: Number(transaction.amount),
         status: 'Pending',
-        message: 'B2C response requires manual reconciliation. Do not retry this payment yet.',
+        message:
+          'B2C response requires manual reconciliation. Do not retry this payment yet.',
       };
     }
 
@@ -339,7 +344,6 @@ const processCoffeePayout = async ({
       error.response?.data || error.message
     );
 
-    // An HTTP response indicates a rejected API request.
     if (error.response) {
       await pool.query(
         `UPDATE transactions
@@ -361,8 +365,6 @@ const processCoffeePayout = async ({
       };
     }
 
-    // Network errors and timeouts are ambiguous.
-    // Retain Pending to prevent accidental duplicate payouts.
     await pool.query(
       `UPDATE transactions
        SET notes = $1
@@ -380,7 +382,8 @@ const processCoffeePayout = async ({
       farmerName: farmer.name,
       amount: Number(transaction.amount),
       status: 'Pending',
-      message: 'B2C outcome is uncertain. Check the transaction before attempting another payout.',
+      message:
+        'B2C outcome is uncertain. Check the transaction before attempting another payout.',
     };
   }
 };
@@ -1042,7 +1045,6 @@ export const mpesaB2CCallback = async (req, res) => {
     );
 
     if (txRes.rows.length === 0) {
-      // Cannot safely associate an unmatched callback.
       console.warn(
         '[B2C Callback] Transaction not found. Manual reconciliation required:',
         OriginatorConversationID,
@@ -1052,7 +1054,6 @@ export const mpesaB2CCallback = async (req, res) => {
       await client.query('COMMIT');
       transactionStarted = false;
 
-      // Acknowledge receipt, but do not mark any payment successful.
       return res.json({
         ResultCode: 0,
         ResultDesc: 'Callback received. Transaction requires reconciliation.',
@@ -1151,7 +1152,6 @@ export const mpesaStkCallback = async (req, res) => {
     await client.query('BEGIN');
     transactionStarted = true;
 
-    // Find the transaction by CheckoutRequestID
     const txRes = await client.query(
       `SELECT id, input_id, status
        FROM transactions
@@ -1181,7 +1181,6 @@ export const mpesaStkCallback = async (req, res) => {
         ]
       );
 
-      // Update the input record
       if (transaction.input_id) {
         await client.query(
           `UPDATE inputs
@@ -1253,7 +1252,6 @@ export const stkQuery = async (req, res) => {
   }
 
   try {
-    // Find the existing STK transaction.
     const result = await pool.query(
       `SELECT
          id,
@@ -1295,7 +1293,6 @@ export const stkQuery = async (req, res) => {
       });
     }
 
-    // Ask Safaricom about the existing payment.
     const darajaResponse = await queryStkPush(
       transaction.checkout_request_id
     );
@@ -1367,7 +1364,6 @@ export const getPendingApprovals = async (req, res) => {
 
 // ============================================================
 // POST /api/payments/:id/approve
-// APPROVAL WORKFLOW NOT YET IMPLEMENTED
 // ============================================================
 
 export const approvePayment = async (req, res) => {

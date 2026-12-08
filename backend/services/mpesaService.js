@@ -1,4 +1,3 @@
-
 import axios from 'axios';
 import crypto from 'crypto';
 
@@ -199,6 +198,7 @@ export const initiateB2C = async ({
   amount,
   remarks,
   occasion,
+  conversationId, // ⭐ NEW: Unique reference per payout
 }) => {
   requireEnv([
     'MPESA_B2C_SHORTCODE',
@@ -213,7 +213,14 @@ export const initiateB2C = async ({
 
   const accessToken = await getAccessToken();
 
+  // ⭐ Generate a unique OriginatorConversationID if not provided
+  const originatorId =
+    conversationId ||
+    `B2C-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+
   const payload = {
+    OriginatorConversationID: originatorId, // ⭐ NEW: Prevents duplicate rejection
+
     InitiatorName: process.env.MPESA_INITIATOR_NAME,
 
     SecurityCredential:
