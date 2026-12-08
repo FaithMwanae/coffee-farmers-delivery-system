@@ -52,6 +52,9 @@ const InputManagement = () => {
   // ⭐ Store the transaction ID returned by collectMpesa
   const [issuedTransactionId, setIssuedTransactionId] = useState(null);
 
+  // ⭐ Download date range
+  const [downloadRange, setDownloadRange] = useState('yearly');
+
   // ============================================
   // LOAD INPUTS
   // ============================================
@@ -91,11 +94,10 @@ const InputManagement = () => {
   // POLL FOR STK PAYMENT CONFIRMATION
   // ============================================
   useEffect(() => {
-    // ⭐ Use issuedTransactionId instead of issuedInput.id
     if (!stkSent || !issuedTransactionId) return;
 
     let attempts = 0;
-    const maxAttempts = 12; // 60 seconds
+    const maxAttempts = 24; // 120 seconds
 
     const pollInterval = setInterval(async () => {
       attempts++;
@@ -127,8 +129,11 @@ const InputManagement = () => {
         const resultCode = String(daraja.ResultCode || '');
         const errorCode = String(daraja.errorCode || '');
 
-        // 500.002.1001 = Safaricom still processing, keep polling
-        if (errorCode === '500.002.1001') {
+        // 500.001.1001 & 500.002.1001 = Safaricom still processing, keep polling
+        if (
+          errorCode === '500.002.1001' ||
+          errorCode === '500.001.1001'
+        ) {
           console.log(`Poll ${attempts}: Still processing (Safaricom busy)...`);
           if (attempts >= maxAttempts) {
             clearInterval(pollInterval);
@@ -166,8 +171,11 @@ const InputManagement = () => {
         }
       } catch (err) {
         const errCode = err.response?.data?.details?.errorCode;
-        if (errCode === '500.002.1001') {
-          console.log(`Poll ${attempts}: Still processing (caught 500.002.1001)...`);
+        if (
+          errCode === '500.002.1001' ||
+          errCode === '500.001.1001'
+        ) {
+          console.log(`Poll ${attempts}: Still processing (caught 500)...`);
         } else {
           console.error('STK poll error:', err);
         }
@@ -378,7 +386,6 @@ const InputManagement = () => {
         'STK request submitted'
       );
 
-      // ⭐ Save the transaction ID returned by the backend
       setIssuedTransactionId(response.transactionId);
 
       toast.success(
@@ -414,105 +421,131 @@ const InputManagement = () => {
   );
 
   // ============================================
-  // EXPORT EXCEL
+  // DOWNLOAD HELPERS (date range)
   // ============================================
-  const exportToExcel = () => {
-    const dataToExport = history.map((input) => ({
-      Date: formatDate(input.date),
-      'Member No': input.memberNo,
-      'Farmer Name': input.farmerName,
-      'Input Type': input.inputType,
-      Quantity: `${input.quantity} ${input.unit}`,
-      'Total Cost (KES)': input.totalCost,
-      'Upfront Amount (KES)': input.upfrontAmount,
-      'Upfront Payment Status':
-        input.upfrontPaymentStatus || 'Pending',
-      'Deducted (KES)': input.deductedAmount,
-      'Payment Method':
-        input.upfrontPaymentMethod || 'N/A',
-      'Payment Reference':
-        input.upfrontPaymentReference || '',
-      Status: input.status,
-    }));
+  const fetchFilteredData = async (statusFilter) => {
+    const data = await staffApi.getFilteredInputs(downloadRange);
 
-    const worksheet =
-      XLSX.utils.json_to_sheet(dataToExport);
-
-    const workbook = XLSX.utils.book_new();
-
-    XLSX.utils.book_append_sheet(
-      workbook,
-      worksheet,
-      'Issued Inputs'
-    );
-
-    XLSX.writeFile(
-      workbook,
-      `Farm_Inputs_History_${new Date()
-        .toISOString()
-        .slice(0, 10)}.xlsx`
-    );
-
-    toast.success('Excel downloaded.');
+    if (statusFilter === 'Pending') {
+      return data.filter(
+        (d) => d.status === 'Requested' || d.status === 'Approved'
+      );
+    }
+    if (statusFilter === 'Issued') {
+      return data.filter((d) => d.status === 'Issued');
+    }
+    return data;
   };
 
   // ============================================
-  // EXPORT PDF
+  // EXPORT EXCEL (by range)
   // ============================================
-  const exportToPDF = () => {
-    const doc = new jsPDF();
+  const exportToExcel = async (statusFilter) => {
+    try {
+      const filtered = await fetchFilteredData(statusFilter);
 
-    doc.text(
-      'Kaliluni Farmers Co-op - Issued Inputs History',
-      14,
-      15
-    );
+      const dataToExport = filtered.map((input) => ({
+        Date: formatDate(input.date),
+        'Member No': input.memberNo,
+        'Farmer Name': input.farmerName,
+        'Input Type': input.inputType,
+        Quantity: `${input.quantity} ${input.unit}`,
+        'Total Cost (KES)': input.totalCost,
+        'Upfront Amount (KES)': input.upfrontAmount,
+        'Upfront Payment Status':
+          input.upfrontPaymentStatus || 'Pending',
+        'Deducted (KES)': input.deductedAmount,
+        'Payment Method':
+          input.upfrontPaymentMethod || 'N/A',
+        'Payment Reference':
+          input.upfrontPaymentReference || '',
+        Status: input.status,
+      }));
 
-    doc.setFontSize(10);
+      const worksheet =
+        XLSX.utils.json_to_sheet(dataToExport);
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        workbook,
+        worksheet,
+        `${statusFilter} Inputs`
+      );
 
-    doc.text(
-      `Generated on: ${new Date().toLocaleString()}`,
-      14,
-      22
-    );
+      XLSX.writeFile(
+        workbook,
+        `${statusFilter}_Inputs_${downloadRange}_${new Date()
+          .toISOString()
+          .slice(0, 10)}.xlsx`
+      );
 
-    const columns = [
-      'Date',
-      'Member No',
-      'Farmer',
-      'Input',
-      'Cost',
-      'Upfront',
-      'Payment Status',
-      'Status',
-    ];
+      toast.success(`Excel downloaded (${downloadRange})`);
+    } catch (err) {
+      console.error('Excel download error:', err);
+      toast.error('Failed to download Excel.');
+    }
+  };
 
-    const rows = history.map((input) => [
-      formatDate(input.date),
-      input.memberNo,
-      input.farmerName,
-      `${input.inputType} (${input.quantity} ${input.unit})`,
-      formatCurrency(input.totalCost),
-      formatCurrency(input.upfrontAmount),
-      input.upfrontPaymentStatus || 'Pending',
-      input.status,
-    ]);
+  // ============================================
+  // EXPORT PDF (by range)
+  // ============================================
+  const exportToPDF = async (statusFilter) => {
+    try {
+      const filtered = await fetchFilteredData(statusFilter);
 
-    autoTable(doc, {
-      head: [columns],
-      body: rows,
-      startY: 30,
-      styles: { fontSize: 7 },
-      headStyles: { fillColor: [40, 167, 69] },
-    });
+      const doc = new jsPDF();
+      doc.text(
+        `Kaliluni - ${statusFilter} Inputs (${downloadRange})`,
+        14,
+        15
+      );
+      doc.setFontSize(10);
+      doc.text(
+        `Generated on: ${new Date().toLocaleString()}`,
+        14,
+        22
+      );
 
-    doc.save(
-      `Farm_Inputs_History_${new Date()
-        .toISOString()
-        .slice(0, 10)}.pdf`
-    );
+      const columns = [
+        'Date',
+        'Member No',
+        'Farmer',
+        'Input',
+        'Cost',
+        'Upfront',
+        'Payment Status',
+        'Status',
+      ];
 
-    toast.success('PDF downloaded.');
+      const rows = filtered.map((input) => [
+        formatDate(input.date),
+        input.memberNo,
+        input.farmerName,
+        `${input.inputType} (${input.quantity} ${input.unit})`,
+        formatCurrency(input.totalCost),
+        formatCurrency(input.upfrontAmount),
+        input.upfrontPaymentStatus || 'Pending',
+        input.status,
+      ]);
+
+      autoTable(doc, {
+        head: [columns],
+        body: rows,
+        startY: 30,
+        styles: { fontSize: 7 },
+        headStyles: { fillColor: [40, 167, 69] },
+      });
+
+      doc.save(
+        `${statusFilter}_Inputs_${downloadRange}_${new Date()
+          .toISOString()
+          .slice(0, 10)}.pdf`
+      );
+
+      toast.success(`PDF downloaded (${downloadRange})`);
+    } catch (err) {
+      console.error('PDF download error:', err);
+      toast.error('Failed to download PDF.');
+    }
   };
 
   // ============================================
@@ -757,18 +790,61 @@ const InputManagement = () => {
                 className="me-3"
               >
                 <i className="bi bi-download me-1"></i>
-                Export Data
+                Download
               </Dropdown.Toggle>
 
               <Dropdown.Menu>
-                <Dropdown.Item onClick={exportToExcel}>
-                  <i className="bi bi-file-earmark-excel text-success me-2"></i>
-                  Excel
+                <Dropdown.Item
+                  disabled
+                  style={{ fontWeight: 'bold', color: '#1a4d2e' }}
+                >
+                  Select Date Range:
+                </Dropdown.Item>
+                <Dropdown.Item
+                  onClick={() => setDownloadRange('daily')}
+                  active={downloadRange === 'daily'}
+                >
+                  Daily
+                </Dropdown.Item>
+                <Dropdown.Item
+                  onClick={() => setDownloadRange('weekly')}
+                  active={downloadRange === 'weekly'}
+                >
+                  Weekly
+                </Dropdown.Item>
+                <Dropdown.Item
+                  onClick={() => setDownloadRange('monthly')}
+                  active={downloadRange === 'monthly'}
+                >
+                  Monthly
+                </Dropdown.Item>
+                <Dropdown.Item
+                  onClick={() => setDownloadRange('yearly')}
+                  active={downloadRange === 'yearly'}
+                >
+                  Yearly
                 </Dropdown.Item>
 
-                <Dropdown.Item onClick={exportToPDF}>
+                <Dropdown.Divider />
+
+                <Dropdown.Item onClick={() => exportToExcel('Pending')}>
+                  <i className="bi bi-file-earmark-excel text-success me-2"></i>
+                  Pending (Excel)
+                </Dropdown.Item>
+                <Dropdown.Item onClick={() => exportToPDF('Pending')}>
                   <i className="bi bi-file-earmark-pdf text-danger me-2"></i>
-                  PDF
+                  Pending (PDF)
+                </Dropdown.Item>
+
+                <Dropdown.Divider />
+
+                <Dropdown.Item onClick={() => exportToExcel('Issued')}>
+                  <i className="bi bi-file-earmark-excel text-success me-2"></i>
+                  Issued (Excel)
+                </Dropdown.Item>
+                <Dropdown.Item onClick={() => exportToPDF('Issued')}>
+                  <i className="bi bi-file-earmark-pdf text-danger me-2"></i>
+                  Issued (PDF)
                 </Dropdown.Item>
               </Dropdown.Menu>
             </Dropdown>
@@ -980,7 +1056,6 @@ const InputManagement = () => {
                   </>
                 )}
 
-                {/* STK PUSH AFTER SAVING INPUT */}
                 {issuedInput &&
                   paymentMethod === 'M-Pesa STK' &&
                   Number(issuedInput.upfrontAmount) > 0 && (

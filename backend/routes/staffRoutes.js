@@ -1,4 +1,3 @@
-
 import express from 'express';
 
 import {
@@ -19,6 +18,7 @@ import {
   getPendingInputsCount,
   updateInputStatus,
   issueInput,
+  getFilteredInputs, // ⭐ NEW: Import for date-filtered inputs
 } from '../controllers/staffController.js';
 
 import { authenticate } from '../middleware/auth.js';
@@ -80,6 +80,10 @@ router.get('/payments/released', getReleasedPayments);
 // ============================================
 router.get('/inputs', getAllInputs);
 router.get('/inputs/count', getPendingInputsCount);
+
+// ⭐ NEW: Fetch inputs filtered by date range (daily, weekly, monthly, yearly)
+router.get('/inputs/filtered', getFilteredInputs);
+
 router.put('/inputs/:id/status', updateInputStatus);
 router.post('/inputs/:id/issue', issueInput);
 

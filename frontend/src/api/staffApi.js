@@ -1,4 +1,3 @@
-
 import client from './client';
 
 export const staffApi = {
@@ -59,6 +58,14 @@ export const staffApi = {
 
   getPendingInputsCount: async () => {
     const { data } = await client.get('/staff/inputs/count');
+    return data;
+  },
+
+  // ⭐ NEW: Fetch inputs filtered by date range (daily, weekly, monthly, yearly)
+  getFilteredInputs: async (range = 'yearly') => {
+    const { data } = await client.get('/staff/inputs/filtered', {
+      params: { range },
+    });
     return data;
   },
 

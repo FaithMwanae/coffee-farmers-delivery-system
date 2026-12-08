@@ -1,4 +1,3 @@
-
 import pool from '../config/pool.js';
 
 // ============================================
@@ -1024,5 +1023,62 @@ export const issueInput = async (req, res) => {
     });
   } finally {
     client.release();
+  }
+};
+
+// ============================================
+// ⭐ NEW: GET /api/staff/inputs/filtered
+// Fetch inputs filtered by date range (daily, weekly, monthly, yearly)
+// ============================================
+export const getFilteredInputs = async (req, res) => {
+  const { range = 'yearly' } = req.query;
+
+  try {
+    let interval = '1 year';
+
+    if (range === 'daily') interval = '1 day';
+    else if (range === 'weekly') interval = '7 days';
+    else if (range === 'monthly') interval = '1 month';
+    else if (range === 'yearly') interval = '1 year';
+
+    const result = await pool.query(
+      `SELECT
+        i.*,
+        f.name AS farmer_name,
+        f.member_no,
+        inv.price AS unit_cost
+       FROM inputs i
+       JOIN farmers f ON f.id = i.farmer_id
+       LEFT JOIN farm_inputs_inventory inv
+         ON LOWER(TRIM(inv.name)) = LOWER(TRIM(i.input_type))
+       WHERE i.date >= NOW() - INTERVAL '${interval}'
+       ORDER BY i.date DESC, i.id DESC`
+    );
+
+    const mapped = result.rows.map((r) => ({
+      id: r.id,
+      farmerId: r.farmer_id,
+      farmerName: r.farmer_name,
+      memberNo: r.member_no,
+      inputType: r.input_type,
+      description: r.description,
+      quantity: r.quantity,
+      unit: r.unit,
+      status: r.status,
+      date: r.date,
+      totalCost: Number(r.total_cost || 0),
+      upfrontAmount: Number(r.upfront_amount || 0),
+      deductedAmount: Number(r.deducted_amount || 0),
+      upfrontPaymentMethod: r.upfront_payment_method,
+      upfrontPercentage: r.upfront_percentage,
+      unitCost: r.unit_cost !== null ? Number(r.unit_cost) : null,
+    }));
+
+    res.json(mapped);
+  } catch (error) {
+    console.error('Get filtered inputs error:', error);
+    res.status(500).json({
+      message: 'Server error loading filtered inputs.',
+    });
   }
 };
