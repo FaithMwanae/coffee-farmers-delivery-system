@@ -13,25 +13,25 @@ import { toast } from 'react-toastify';
 
 // PDF Imports
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend, ArcElement);
 
 const Reports = () => {
   const [summary, setSummary] = useState(null);
   const [charts, setCharts] = useState(null);
-  
+
   // We will store the RAW deliveries here
-  const [allDeliveries, setAllDeliveries] = useState([]); 
+  const [allDeliveries, setAllDeliveries] = useState([]);
   // The grouped data for the table
   const [farmerReport, setFarmerReport] = useState([]);
-  
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  
+
   const [chartRange, setChartRange] = useState('monthly');
   const [reportRange, setReportRange] = useState('all');
-  
+
   const [activeTab, setActiveTab] = useState('overview');
 
   // ============================================
@@ -40,18 +40,18 @@ const Reports = () => {
   const loadData = async (cRange = chartRange) => {
     try {
       setLoading(true);
-      
+
       // Fetch summary, charts, AND raw deliveries (which we know works)
       const [summaryData, chartsData, deliveriesData] = await Promise.all([
         staffApi.getReportSummary(),
         staffApi.getChartData(cRange),
         staffApi.getAllDeliveries().catch(() => []), // Fallback to empty array
       ]);
-      
+
       setSummary(summaryData);
       setCharts(chartsData);
       setAllDeliveries(deliveriesData);
-      
+
     } catch (err) {
       console.error(err);
       setError('Failed to load report data');
@@ -76,7 +76,7 @@ const Reports = () => {
     // Define the cut-off date based on the selected filter
     const now = new Date();
     let cutOffDate = new Date(0); // Epoch start for "All Time"
-    
+
     if (reportRange === 'daily') {
       cutOffDate = new Date(now.setHours(0, 0, 0, 0));
     } else if (reportRange === 'weekly') {
@@ -96,7 +96,7 @@ const Reports = () => {
     // Group the filtered deliveries by Farmer
     const grouped = filteredDeliveries.reduce((acc, delivery) => {
       const key = delivery.farmerId || delivery.farmerName; // Use ID or Name as key
-      
+
       if (!acc[key]) {
         acc[key] = {
           memberNo: delivery.memberNo || '—',
@@ -110,7 +110,7 @@ const Reports = () => {
 
       acc[key].totalDeliveries += 1;
       acc[key].totalWeight += Number(delivery.weight || 0);
-      
+
       // Update last delivery date if this delivery is more recent
       if (!acc[key].lastDeliveryDate || new Date(delivery.date) > new Date(acc[key].lastDeliveryDate)) {
         acc[key].lastDeliveryDate = delivery.date;
@@ -121,7 +121,7 @@ const Reports = () => {
 
     // Convert object back to array and sort by weight
     const sorted = Object.values(grouped).sort((a, b) => b.totalWeight - a.totalWeight);
-    
+
     // Update state
     setFarmerReport(sorted);
 
@@ -131,141 +131,161 @@ const Reports = () => {
   // ============================================
   // 3. EXPORT FUNCTIONS
   // ============================================
-  
+
   const exportOverallSummaryPDF = () => {
-    if (!summary) return toast.warning('Data not loaded yet');
-    if (!farmerReport || farmerReport.length === 0) return toast.warning('No farmer data available');
+    try {
+      if (!summary) return toast.warning('Data not loaded yet');
+      if (!farmerReport || farmerReport.length === 0) return toast.warning('No farmer data available');
 
-    const doc = new jsPDF();
-    
-    doc.setFontSize(18);
-    doc.text('Kaliluni Factory Co-operative Society', 14, 22);
-    doc.setFontSize(14);
-    doc.text('Overall Performance Summary', 14, 30);
-    doc.setFontSize(10);
-    doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
-    doc.text(`Reporting Period: ${chartRange.charAt(0).toUpperCase() + chartRange.slice(1)}`, 14, 44);
+      const doc = new jsPDF();
 
-    doc.setFontSize(12);
-    doc.setFont("helvetica", "bold");
-    doc.text("Key Performance Indicators", 14, 55);
-    
-    doc.setFontSize(10);
-    doc.setFont("helvetica", "normal");
-    doc.text(`Total Farmers: ${summary.totalFarmers}`, 14, 63);
-    doc.text(`Total Delivered: ${formatWeight(summary.totalWeight)}`, 14, 70);
-    doc.text(`Total Transactions: ${summary.totalTransactions}`, 14, 77);
+      doc.setFontSize(18);
+      doc.text('Kaliluni Factory Co-operative Society', 14, 22);
+      doc.setFontSize(14);
+      doc.text('Overall Performance Summary', 14, 30);
+      doc.setFontSize(10);
+      doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
+      doc.text(`Reporting Period: ${chartRange.charAt(0).toUpperCase() + chartRange.slice(1)}`, 14, 44);
 
-    if (farmerReport.length > 0) {
       doc.setFontSize(12);
       doc.setFont("helvetica", "bold");
-      doc.text("All Farmers Delivery Summary", 14, 90);
+      doc.text("Key Performance Indicators", 14, 55);
 
-      const tableColumn = ["Member No (ID)", "Farmer Name", "Deliveries", "Total Weight (kg)"];
+      doc.setFontSize(10);
+      doc.setFont("helvetica", "normal");
+      doc.text(`Total Farmers: ${summary.totalFarmers}`, 14, 63);
+      doc.text(`Total Delivered: ${formatWeight(summary.totalWeight)}`, 14, 70);
+      doc.text(`Total Transactions: ${summary.totalTransactions}`, 14, 77);
+
+      if (farmerReport.length > 0) {
+        doc.setFontSize(12);
+        doc.setFont("helvetica", "bold");
+        doc.text("All Farmers Delivery Summary", 14, 90);
+
+        const tableColumn = ["Member No (ID)", "Farmer Name", "Deliveries", "Total Weight (kg)"];
+        const tableRows = farmerReport.map(f => [
+          f.memberNo,
+          f.farmerName,
+          f.totalDeliveries,
+          f.totalWeight.toLocaleString()
+        ]);
+
+        autoTable(doc, {
+          head: [tableColumn],
+          body: tableRows,
+          startY: 95,
+          theme: 'grid',
+          styles: { fontSize: 9 },
+          headStyles: { fillColor: [25, 135, 84] },
+        });
+      }
+
+      doc.save(`Overall_Summary_${new Date().toISOString().slice(0,10)}.pdf`);
+      toast.success('Overall PDF Downloaded');
+    } catch (err) {
+      console.error('PDF export error:', err);
+      toast.error(`PDF failed: ${err.message}`);
+    }
+  };
+
+  const exportOverallSummaryExcel = () => {
+    try {
+      if (!summary) return toast.warning('Data not loaded yet');
+      if (!farmerReport || farmerReport.length === 0) return toast.warning('No farmer data available');
+
+      const wb = XLSX.utils.book_new();
+
+      const kpiData = [
+        { Metric: "Total Farmers", Value: summary.totalFarmers },
+        { Metric: "Total Weight Delivered (kg)", Value: summary.totalWeight },
+        { Metric: "Total Transactions", Value: summary.totalTransactions },
+        { Metric: "Report Range", Value: chartRange },
+      ];
+      const wsKpi = XLSX.utils.json_to_sheet(kpiData);
+      XLSX.utils.book_append_sheet(wb, wsKpi, "Summary KPIs");
+
+      const allFarmersData = farmerReport.map(f => ({
+        'Member No (ID)': f.memberNo,
+        'Farmer Name': f.farmerName,
+        'Phone': f.phone || '—',
+        'Total Deliveries': f.totalDeliveries,
+        'Total Weight (kg)': f.totalWeight,
+        'Last Delivery': f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : 'N/A'
+      }));
+
+      const wsAll = XLSX.utils.json_to_sheet(allFarmersData);
+      XLSX.utils.book_append_sheet(wb, wsAll, "All Farmers");
+
+      XLSX.writeFile(wb, `Overall_Summary_${new Date().toISOString().slice(0,10)}.xlsx`);
+      toast.success('Overall Excel Downloaded');
+    } catch (err) {
+      console.error('Excel export error:', err);
+      toast.error(`Excel failed: ${err.message}`);
+    }
+  };
+
+  const exportFarmerReportPDF = () => {
+    try {
+      if (farmerReport.length === 0) return toast.warning('No data to export');
+
+      const doc = new jsPDF();
+      doc.setFontSize(18);
+      doc.text('Kaliluni Factory Co-operative Society', 14, 22);
+      doc.setFontSize(12);
+      doc.text('Delivery Report By Farmer', 14, 30);
+      doc.setFontSize(10);
+      doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
+      doc.text(`Filter Applied: ${reportRange.toUpperCase()}`, 14, 44);
+
+      const tableColumn = ["Member No", "Farmer Name", "Phone", "Deliveries", "Total Weight (kg)", "Last Delivery"];
       const tableRows = farmerReport.map(f => [
         f.memberNo,
         f.farmerName,
+        f.phone || '—',
         f.totalDeliveries,
-        f.totalWeight.toLocaleString()
+        f.totalWeight.toLocaleString(),
+        f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : '—'
       ]);
 
-      doc.autoTable({
+      autoTable(doc, {
         head: [tableColumn],
         body: tableRows,
-        startY: 95,
+        startY: 50,
         theme: 'grid',
         styles: { fontSize: 9 },
         headStyles: { fillColor: [25, 135, 84] },
       });
+
+      doc.save(`Farmer_Delivery_Report_${reportRange}_${new Date().toISOString().slice(0,10)}.pdf`);
+      toast.success('Farmer PDF Downloaded');
+    } catch (err) {
+      console.error('PDF export error:', err);
+      toast.error(`PDF failed: ${err.message}`);
     }
-
-    doc.save(`Overall_Summary_${new Date().toISOString().slice(0,10)}.pdf`);
-    toast.success('Overall PDF Downloaded');
-  };
-
-  const exportOverallSummaryExcel = () => {
-    if (!summary) return toast.warning('Data not loaded yet');
-    if (!farmerReport || farmerReport.length === 0) return toast.warning('No farmer data available');
-
-    const wb = XLSX.utils.book_new();
-
-    const kpiData = [
-      { Metric: "Total Farmers", Value: summary.totalFarmers },
-      { Metric: "Total Weight Delivered (kg)", Value: summary.totalWeight },
-      { Metric: "Total Transactions", Value: summary.totalTransactions },
-      { Metric: "Report Range", Value: chartRange },
-    ];
-    const wsKpi = XLSX.utils.json_to_sheet(kpiData);
-    XLSX.utils.book_append_sheet(wb, wsKpi, "Summary KPIs");
-
-    const allFarmersData = farmerReport.map(f => ({
-      'Member No (ID)': f.memberNo,
-      'Farmer Name': f.farmerName,
-      'Phone': f.phone || '—',
-      'Total Deliveries': f.totalDeliveries,
-      'Total Weight (kg)': f.totalWeight,
-      'Last Delivery': f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : 'N/A'
-    }));
-    
-    const wsAll = XLSX.utils.json_to_sheet(allFarmersData);
-    XLSX.utils.book_append_sheet(wb, wsAll, "All Farmers");
-
-    XLSX.writeFile(wb, `Overall_Summary_${new Date().toISOString().slice(0,10)}.xlsx`);
-    toast.success('Overall Excel Downloaded');
-  };
-
-  const exportFarmerReportPDF = () => {
-    if (farmerReport.length === 0) return toast.warning('No data to export');
-
-    const doc = new jsPDF();
-    doc.setFontSize(18);
-    doc.text('Kaliluni Factory Co-operative Society', 14, 22);
-    doc.setFontSize(12);
-    doc.text('Delivery Report By Farmer', 14, 30);
-    doc.setFontSize(10);
-    doc.text(`Generated on: ${new Date().toLocaleString()}`, 14, 38);
-    doc.text(`Filter Applied: ${reportRange.toUpperCase()}`, 14, 44); 
-
-    const tableColumn = ["Member No", "Farmer Name", "Phone", "Deliveries", "Total Weight (kg)", "Last Delivery"];
-    const tableRows = farmerReport.map(f => [
-      f.memberNo,
-      f.farmerName,
-      f.phone || '—',
-      f.totalDeliveries,
-      f.totalWeight.toLocaleString(),
-      f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : '—'
-    ]);
-
-    doc.autoTable({
-      head: [tableColumn],
-      body: tableRows,
-      startY: 50,
-      theme: 'grid',
-      styles: { fontSize: 9 },
-      headStyles: { fillColor: [25, 135, 84] },
-    });
-
-    doc.save(`Farmer_Delivery_Report_${reportRange}_${new Date().toISOString().slice(0,10)}.pdf`);
-    toast.success('Farmer PDF Downloaded');
   };
 
   const exportFarmerReportExcel = () => {
-    if (farmerReport.length === 0) return toast.warning('No data to export');
+    try {
+      if (farmerReport.length === 0) return toast.warning('No data to export');
 
-    const dataToExport = farmerReport.map(f => ({
-      'Member No': f.memberNo,
-      'Farmer Name': f.farmerName,
-      'Phone': f.phone,
-      'Total Deliveries': f.totalDeliveries,
-      'Total Weight (kg)': f.totalWeight,
-      'Last Delivery': f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : 'N/A',
-    }));
+      const dataToExport = farmerReport.map(f => ({
+        'Member No': f.memberNo,
+        'Farmer Name': f.farmerName,
+        'Phone': f.phone,
+        'Total Deliveries': f.totalDeliveries,
+        'Total Weight (kg)': f.totalWeight,
+        'Last Delivery': f.lastDeliveryDate ? formatDate(f.lastDeliveryDate) : 'N/A',
+      }));
 
-    const ws = XLSX.utils.json_to_sheet(dataToExport);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, `Delivery_${reportRange}`);
-    XLSX.writeFile(wb, `Farmer_Delivery_Report_${reportRange}_${new Date().toISOString().slice(0,10)}.xlsx`);
-    toast.success('Farmer Excel Downloaded');
+      const ws = XLSX.utils.json_to_sheet(dataToExport);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, `Delivery_${reportRange}`);
+      XLSX.writeFile(wb, `Farmer_Delivery_Report_${reportRange}_${new Date().toISOString().slice(0,10)}.xlsx`);
+      toast.success('Farmer Excel Downloaded');
+    } catch (err) {
+      console.error('Excel export error:', err);
+      toast.error(`Excel failed: ${err.message}`);
+    }
   };
 
 
@@ -379,8 +399,8 @@ const Reports = () => {
               <Card className="border-0 shadow-sm h-100">
                 <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex justify-content-between align-items-center">
                   <h6 className="mb-0 fw-bold">Delivery Intake</h6>
-                  <Form.Select 
-                    value={chartRange} 
+                  <Form.Select
+                    value={chartRange}
                     onChange={(e) => setChartRange(e.target.value)}
                     size="sm"
                     style={{ width: '150px' }}
@@ -421,8 +441,8 @@ const Reports = () => {
           <Card.Header className="bg-white border-bottom pt-3 pb-3 d-flex flex-wrap gap-3 justify-content-between align-items-center">
             <div className="d-flex align-items-center gap-3">
               <h6 className="mb-0 fw-bold">Delivery Report per Farmer</h6>
-              <Form.Select 
-                value={reportRange} 
+              <Form.Select
+                value={reportRange}
                 onChange={(e) => setReportRange(e.target.value)}
                 size="sm"
                 style={{ width: '150px' }}
@@ -434,7 +454,7 @@ const Reports = () => {
                 <option value="yearly">This Year</option>
               </Form.Select>
             </div>
-            
+
             <ButtonGroup size="sm">
               <Button variant="outline-danger" onClick={exportFarmerReportPDF}>
                 <i className="bi bi-file-earmark-pdf me-1"></i> PDF
