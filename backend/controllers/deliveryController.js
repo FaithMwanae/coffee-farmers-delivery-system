@@ -47,11 +47,13 @@ export const getAllDeliveries = async (req, res) => {
 
 // ============================================
 // INTERNAL: SEND DELIVERY SMS
+// Supports accepted and rejected deliveries
 // ============================================
 const sendDeliverySMS = async ({
   delivery,
   farmer,
   cumulativeTotal,
+  isRejected = false,
 }) => {
   const summary = {
     requested: true,
@@ -63,15 +65,61 @@ const sendDeliverySMS = async ({
 
   let smsLogId = null;
 
-  const message =
-    `Hello ${farmer.name}, Kaliluni FCS confirms receipt of ` +
-    `${Number(delivery.weight)} kg of coffee cherries. ` +
-    `Receipt: ${delivery.receipt_no}. ` +
-    `Your cumulative delivered weight is ${cumulativeTotal} kg. Thank you.`;
-
   try {
-    // Create a unique SMS log for this delivery.
-    // UNIQUE(delivery_id) prevents duplicate submissions.
+    // ----------------------------------------
+    // 1. Check global administrator SMS setting
+    // ----------------------------------------
+    const settingsResult = await pool.query(
+      `SELECT sms_notifications
+       FROM settings
+       LIMIT 1`
+    );
+
+    const smsEnabled =
+      settingsResult.rows[0]?.sms_notifications === true;
+
+    if (!smsEnabled) {
+      summary.skipped = true;
+      summary.reason = 'Global SMS notifications are disabled.';
+      return summary;
+    }
+
+    // ----------------------------------------
+    // 2. Prepare SMS message
+    // ----------------------------------------
+    let message;
+
+    if (isRejected) {
+      const quality = String(delivery.quality || '')
+        .toLowerCase()
+        .trim();
+
+      let reason = 'poor quality';
+
+      if (quality.includes('fermented')) {
+        reason = 'fermented';
+      } else if (quality.includes('overripe')) {
+        reason = 'overripe';
+      } else if (quality.includes('unripe')) {
+        reason = 'unripe';
+      }
+
+      message =
+        `Hello ${farmer.name}, your coffee delivery of ` +
+        `${Number(delivery.weight)} kg has been REJECTED by ` +
+        `Kaliluni FCS because the coffee cherries were ${reason}. ` +
+        `Please ensure your cherries meet the required quality standards.`;
+    } else {
+      message =
+        `Hello ${farmer.name}, Kaliluni FCS confirms receipt of ` +
+        `${Number(delivery.weight)} kg of coffee cherries. ` +
+        `Receipt: ${delivery.receipt_no}. ` +
+        `Your cumulative delivered weight is ${cumulativeTotal} kg. Thank you.`;
+    }
+
+    // ----------------------------------------
+    // 3. Create unique SMS log
+    // ----------------------------------------
     const logResult = await pool.query(
       `INSERT INTO delivery_sms_logs
         (delivery_id, farmer_id, phone, message, status)
@@ -94,7 +142,9 @@ const sendDeliverySMS = async ({
 
     smsLogId = logResult.rows[0].id;
 
-    // Submit SMS through Africa's Talking.
+    // ----------------------------------------
+    // 4. Submit SMS through Africa's Talking
+    // ----------------------------------------
     const smsResponse = await sendSMS({
       to: farmer.phone,
       message,
@@ -103,7 +153,9 @@ const sendDeliverySMS = async ({
     const recipient =
       smsResponse?.SMSMessageData?.Recipients?.[0] || {};
 
-    // Update SMS submission status.
+    // ----------------------------------------
+    // 5. Update SMS log
+    // ----------------------------------------
     await pool.query(
       `UPDATE delivery_sms_logs
        SET status = 'submitted',
@@ -283,7 +335,7 @@ export const recordDelivery = async (req, res) => {
     savedDelivery = deliveryResult.rows[0];
 
     // ----------------------------------------
-    // 7. Update farmer's cumulative weight
+    // 7. Update farmer cumulative weight
     // Rejected deliveries do not count
     // ----------------------------------------
     cumulative = Number(farmer.total_delivered || 0);
@@ -352,19 +404,17 @@ export const recordDelivery = async (req, res) => {
   // 10. SMS notification AFTER successful commit
   // ==========================================
   let smsSummary = {
-    requested: false,
+    requested: true,
     submitted: false,
     failed: false,
     skipped: false,
     reason: null,
   };
 
-  if (isRejected) {
+  if (farmer.sms_opt_in !== true) {
     smsSummary.skipped = true;
-    smsSummary.reason = 'Delivery was rejected.';
-  } else if (farmer.sms_opt_in !== true) {
-    smsSummary.skipped = true;
-    smsSummary.reason = 'Farmer has not enabled SMS notifications.';
+    smsSummary.reason =
+      'Farmer has not enabled SMS notifications.';
   } else if (!farmer.phone) {
     smsSummary.skipped = true;
     smsSummary.reason = 'Farmer phone number is missing.';
@@ -373,6 +423,7 @@ export const recordDelivery = async (req, res) => {
       delivery: savedDelivery,
       farmer,
       cumulativeTotal: cumulative,
+      isRejected,
     });
   }
 
