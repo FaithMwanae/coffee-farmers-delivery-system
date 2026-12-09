@@ -67,6 +67,15 @@ router.post('/mpesa/b2c-callback', verifyMpesaCallback, mpesaB2CCallback);
 router.post('/mpesa/timeout', verifyMpesaCallback, mpesaTimeout);
 router.post('/mpesa/stk-callback', verifyMpesaCallback, mpesaStkCallback);
 
+// Alternate callback route aliases so configured Daraja callback URLs
+// never fall through to JWT authentication.
+router.post('/stk-result', verifyMpesaCallback, mpesaStkCallback);
+router.post('/stk-callback', verifyMpesaCallback, mpesaStkCallback);
+router.post('/b2c-result', verifyMpesaCallback, mpesaB2CCallback);
+router.post('/b2c-callback', verifyMpesaCallback, mpesaB2CCallback);
+router.post('/timeout', verifyMpesaCallback, mpesaTimeout);
+router.post('/b2c-timeout', verifyMpesaCallback, mpesaTimeout);
+
 // ============================================================
 // PROTECTED ROUTES — STAFF / ADMIN
 // ============================================================

@@ -1433,23 +1433,22 @@ export const mpesaTimeout = async (req, res) => {
 // SHARED HELPER: APPLY STK QUERY RESULT TO DATABASE
 // ============================================================
 
-const TERMINAL_STK_FAILURE_CODES = ['1037', '1032', '1', '2001'];
+const TERMINAL_STK_FAILURE_CODES = [
+  '1037',
+  '1032',
+  '1',
+  '2001',
+  '1001',
+  '1019',
+  '1025',
+  '1036',
+  '9999',
+];
 
-export const applyStkDarajaOutcome = async (
+const updateStkTransactionOutcome = async (
   transactionId,
-  darajaResponse,
-  source = 'STK Query'
+  { status, receipt = null, resultCode = null, notes }
 ) => {
-  const resultCode = String(darajaResponse?.ResultCode ?? '');
-  const resultDesc = darajaResponse?.ResultDesc || '';
-
-  const isSuccess = resultCode === '0';
-  const isFailure = TERMINAL_STK_FAILURE_CODES.includes(resultCode);
-
-  if (!isSuccess && !isFailure) {
-    return null;
-  }
-
   const client = await pool.connect();
   let txStarted = false;
 
@@ -1482,61 +1481,34 @@ export const applyStkDarajaOutcome = async (
       return tx.status;
     }
 
-    if (isSuccess) {
-      const receiptMatch = resultDesc.match(
-        /TransactionReceipt:\s*([A-Z0-9]+)/i
-      );
-      const receipt =
-        tx.mpesa_receipt ||
-        (receiptMatch ? receiptMatch[1] : 'STK-RECONCILED');
-
-      await client.query(
-        `UPDATE transactions
-         SET status = 'Completed',
-             mpesa_receipt = $1,
-             mpesa_result_code = 0,
-             notes = $2,
-             callback_processed_at = NOW()
-         WHERE id = $3`,
-        [receipt, `Confirmed via ${source}`, tx.id]
-      );
-
-      if (tx.input_id) {
-        await client.query(
-          `UPDATE inputs
-           SET upfront_payment_status = 'Paid'
-           WHERE id = $1`,
-          [tx.input_id]
-        );
-      }
-
-      await client.query('COMMIT');
-      txStarted = false;
-      return 'Completed';
-    }
+    const isCompleted = status === 'Completed';
+    const resolvedReceipt = isCompleted
+      ? tx.mpesa_receipt || receipt || 'STK-RECONCILED'
+      : tx.mpesa_receipt;
 
     await client.query(
       `UPDATE transactions
-       SET status = 'Failed',
-           mpesa_result_code = $1,
-           notes = $2,
+       SET status = $1,
+           mpesa_receipt = $2,
+           mpesa_result_code = $3,
+           notes = $4,
            callback_processed_at = NOW()
-       WHERE id = $3`,
-      [Number(resultCode), `${source} Failed: ${resultDesc}`, tx.id]
+       WHERE id = $5`,
+      [status, resolvedReceipt, resultCode, notes, tx.id]
     );
 
     if (tx.input_id) {
       await client.query(
         `UPDATE inputs
-         SET upfront_payment_status = 'Failed'
-         WHERE id = $1`,
-        [tx.input_id]
+         SET upfront_payment_status = $1
+         WHERE id = $2`,
+        [isCompleted ? 'Paid' : 'Failed', tx.input_id]
       );
     }
 
     await client.query('COMMIT');
     txStarted = false;
-    return 'Failed';
+    return status;
   } catch (error) {
     if (txStarted) {
       try {
@@ -1547,6 +1519,53 @@ export const applyStkDarajaOutcome = async (
   } finally {
     client.release();
   }
+};
+
+export const applyStkDarajaOutcome = async (
+  transactionId,
+  darajaResponse,
+  source = 'STK Query'
+) => {
+  const resultCode = String(darajaResponse?.ResultCode ?? '');
+  const resultDesc = darajaResponse?.ResultDesc || '';
+
+  const isSuccess = resultCode === '0';
+  const isFailure = TERMINAL_STK_FAILURE_CODES.includes(resultCode);
+
+  if (!isSuccess && !isFailure) {
+    return null;
+  }
+
+  if (isSuccess) {
+    const receiptMatch = resultDesc.match(
+      /TransactionReceipt:\s*([A-Z0-9]+)/i
+    );
+
+    return updateStkTransactionOutcome(transactionId, {
+      status: 'Completed',
+      receipt: receiptMatch ? receiptMatch[1] : null,
+      resultCode: 0,
+      notes: `Confirmed via ${source}`,
+    });
+  }
+
+  return updateStkTransactionOutcome(transactionId, {
+    status: 'Failed',
+    resultCode: Number(resultCode),
+    notes: `${source} Failed: ${resultDesc}`,
+  });
+};
+
+export const markStkTransactionFailed = async (
+  transactionId,
+  reason,
+  resultCode = null
+) => {
+  return updateStkTransactionOutcome(transactionId, {
+    status: 'Failed',
+    resultCode,
+    notes: reason,
+  });
 };
 
 // ============================================================
