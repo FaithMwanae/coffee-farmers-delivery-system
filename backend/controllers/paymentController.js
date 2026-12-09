@@ -134,6 +134,9 @@ const processCoffeePayout = async ({
 
   let transaction;
   let farmer;
+  // FIX: internalReference must live at function scope because B2C is
+  // initiated AFTER the first try/finally block (after client.release()).
+  const internalReference = reference || makePaymentReference('PAY');
 
   try {
     await client.query('BEGIN');
@@ -203,9 +206,6 @@ const processCoffeePayout = async ({
         error: 'Invalid payment amount.',
       };
     }
-
-    const internalReference =
-      reference || makePaymentReference('PAY');
 
     // Reserve payment before contacting Safaricom.
     const txResult = await client.query(
@@ -278,9 +278,9 @@ const processCoffeePayout = async ({
       amount: Number(transaction.amount),
       remarks: `Coffee payment for ${farmer.name}`,
       occasion: 'KFCS Payout',
-      // ⭐ NEW: Pass the transaction reference so each payout gets a unique
-      // OriginatorConversationID. This prevents Safaricom from rejecting
-      // the request with "Duplicate OriginatorConversationID".
+      // Pass the transaction reference so each payout gets a unique
+      // OriginatorConversationID. Prevents Safaricom from rejecting
+      // with "Duplicate OriginatorConversationID".
       conversationId: internalReference,
     });
 
