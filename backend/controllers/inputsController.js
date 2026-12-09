@@ -214,9 +214,11 @@ export const issueInput = async (req, res) => {
       (Number(input.quantity) * cost).toFixed(2)
     );
 
-    const upfrontAmount = Number(
-      (total * (upPercent / 100)).toFixed(2)
-    );
+    const rawUpfront = total * (upPercent / 100);
+    const upfrontAmount =
+      paymentMethod === 'M-Pesa STK'
+        ? Math.round(rawUpfront)
+        : Number(rawUpfront.toFixed(2));
 
     const deductedAmount = Number(
       (total - upfrontAmount).toFixed(2)

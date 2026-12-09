@@ -1,5 +1,6 @@
 import pool from '../config/pool.js';
 import { queryStkPush } from './mpesaService.js';
+import { applyStkDarajaOutcome } from '../controllers/paymentController.js';
 
 // ============================================
 // AUTOMATED STK RECONCILIATION
@@ -38,64 +39,28 @@ export const reconcilePendingStkTransactions = async () => {
     for (const tx of result.rows) {
       try {
         const daraja = await queryStkPush(tx.checkout_request_id);
-        const resultCode = String(daraja.ResultCode || '');
+        const resultCode = String(daraja.ResultCode ?? '');
         const resultDesc = daraja.ResultDesc || '';
         const errorCode = String(daraja.errorCode || '');
 
-        // If Safaricom says "Paid" -> update both transactions and inputs
-        if (resultCode === '0') {
-          const receiptMatch = resultDesc.match(/TransactionReceipt:\s*([A-Z0-9]+)/i);
-          const receipt = receiptMatch ? receiptMatch[1] : 'STK-RECONCILED';
+        const outcome = await applyStkDarajaOutcome(
+          tx.id,
+          daraja,
+          'Safaricom Query'
+        );
 
-          await pool.query(
-            `UPDATE transactions
-             SET status = 'Completed',
-                 mpesa_receipt = $1,
-                 notes = 'Reconciled automatically via Safaricom Query',
-                 callback_processed_at = NOW()
-             WHERE id = $2`,
-            [receipt, tx.id]
-          );
-
-          if (tx.input_id) {
-            await pool.query(
-              `UPDATE inputs
-               SET upfront_payment_status = 'Paid'
-               WHERE id = $1`,
-              [tx.input_id]
-            );
-          }
-
-          console.log(`[Reconciler] ✅ Tx ${tx.id} marked PAID (${receipt})`);
+        if (outcome === 'Completed') {
+          console.log(`[Reconciler] ✅ Tx ${tx.id} marked PAID`);
           continue;
         }
 
-        // If Safaricom says "Failed" -> mark failed
-        if (['1037', '1032', '1', '2001'].includes(resultCode)) {
-          await pool.query(
-            `UPDATE transactions
-             SET status = 'Failed',
-                 notes = $1,
-                 callback_processed_at = NOW()
-             WHERE id = $2`,
-            [`Reconciled as Failed: ${resultDesc}`, tx.id]
-          );
-
-          if (tx.input_id) {
-            await pool.query(
-              `UPDATE inputs
-               SET upfront_payment_status = 'Failed'
-               WHERE id = $1`,
-              [tx.input_id]
-            );
-          }
-
+        if (outcome === 'Failed') {
           console.log(`[Reconciler] ❌ Tx ${tx.id} marked FAILED (${resultDesc})`);
           continue;
         }
 
-        // Otherwise: Still processing (1037, 500.001.1001, 500.002.1001, etc.)
-        // Leave it alone, the next cron run will try again.
+        // Still processing (e.g., 500.001.1001, 500.002.1001, or no ResultCode yet).
+        // Leave it alone; the next run will try again.
         console.log(`[Reconciler] ⏳ Tx ${tx.id} still pending (${resultCode || errorCode || 'no code'})`);
 
       } catch (err) {

@@ -62,7 +62,8 @@ const handleDarajaError = (error, defaultMessage) => {
   enhancedError.response = error.response;
   enhancedError.code = error.code;
   enhancedError.status = error.response?.status;
-  enhancedError.data = apiResponse;
+  enhancedError.data = apiResponse || error.data;
+  enhancedError.isDarajaRejection = Boolean(error.isDarajaRejection);
 
   return enhancedError;
 };
@@ -115,14 +116,26 @@ export const validateAmount = (amount) => {
 };
 
 // ============================================
-// GENERATE OAUTH ACCESS TOKEN
+// GENERATE OAUTH ACCESS TOKEN (WITH CACHE)
 // ============================================
+
+let cachedToken = null;
+let tokenExpiresAt = 0;
+let tokenRefreshPromise = null;
 
 export const getAccessToken = async () => {
   requireEnv([
     'MPESA_CONSUMER_KEY',
     'MPESA_CONSUMER_SECRET',
   ]);
+
+  if (cachedToken && Date.now() < tokenExpiresAt) {
+    return cachedToken;
+  }
+
+  if (tokenRefreshPromise) {
+    return tokenRefreshPromise;
+  }
 
   const consumerKey = process.env.MPESA_CONSUMER_KEY;
   const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
@@ -131,30 +144,43 @@ export const getAccessToken = async () => {
     `${consumerKey}:${consumerSecret}`
   ).toString('base64');
 
-  try {
-    const response = await http.get(
-      '/oauth/v1/generate?grant_type=client_credentials',
-      {
-        headers: {
-          Authorization: `Basic ${auth}`,
-        },
-      }
-    );
-
-    if (!response.data?.access_token) {
-      throw new Error(
-        'Safaricom did not return an access token.'
+  tokenRefreshPromise = (async () => {
+    try {
+      const response = await http.get(
+        '/oauth/v1/generate?grant_type=client_credentials',
+        {
+          headers: {
+            Authorization: `Basic ${auth}`,
+          },
+        }
       );
+
+      if (!response.data?.access_token) {
+        throw new Error(
+          'Safaricom did not return an access token.'
+        );
+      }
+
+      const expiresInSec = Number(response.data.expires_in) || 3599;
+      cachedToken = response.data.access_token;
+      tokenExpiresAt =
+        Date.now() + Math.max(expiresInSec - 60, 30) * 1000;
+
+      return cachedToken;
+
+    } catch (error) {
+      cachedToken = null;
+      tokenExpiresAt = 0;
+      throw handleDarajaError(
+        error,
+        'Failed to authenticate with Safaricom.'
+      );
+    } finally {
+      tokenRefreshPromise = null;
     }
+  })();
 
-    return response.data.access_token;
-
-  } catch (error) {
-    throw handleDarajaError(
-      error,
-      'Failed to authenticate with Safaricom.'
-    );
-  }
+  return tokenRefreshPromise;
 };
 
 // ============================================
@@ -271,10 +297,13 @@ export const initiateB2C = async ({
       response.data?.ResponseCode !== undefined &&
       String(response.data.ResponseCode) !== '0'
     ) {
-      throw new Error(
+      const rejectionError = new Error(
         response.data.ResponseDescription ||
         'Safaricom rejected the B2C request.'
       );
+      rejectionError.isDarajaRejection = true;
+      rejectionError.data = response.data;
+      throw rejectionError;
     }
 
     return response.data;
@@ -361,10 +390,13 @@ export const initiateStkPush = async ({
       response.data?.ResponseCode !== undefined &&
       String(response.data.ResponseCode) !== '0'
     ) {
-      throw new Error(
+      const rejectionError = new Error(
         response.data.ResponseDescription ||
         'Safaricom rejected the STK request.'
       );
+      rejectionError.isDarajaRejection = true;
+      rejectionError.data = response.data;
+      throw rejectionError;
     }
 
     if (!response.data?.CheckoutRequestID) {

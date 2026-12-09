@@ -23,11 +23,49 @@ const router = express.Router();
 // ============================================================
 // PUBLIC ROUTES — SAFARICOM CALLBACKS
 // Keep these BEFORE authentication middleware.
+// Optional hardening via MPESA_CALLBACK_SECRET and MPESA_ALLOWED_IPS.
 // ============================================================
 
-router.post('/mpesa/b2c-callback', mpesaB2CCallback);
-router.post('/mpesa/timeout', mpesaTimeout);
-router.post('/mpesa/stk-callback', mpesaStkCallback);
+const verifyMpesaCallback = (req, res, next) => {
+  const secret = process.env.MPESA_CALLBACK_SECRET;
+  if (secret) {
+    const providedToken =
+      req.query?.token || req.headers['x-mpesa-callback-secret'];
+    if (providedToken !== secret) {
+      return res.status(403).json({
+        ResultCode: 1,
+        ResultDesc: 'Forbidden: invalid callback token.',
+      });
+    }
+  }
+
+  const allowedIpsRaw = process.env.MPESA_ALLOWED_IPS;
+  if (allowedIpsRaw) {
+    const allowedIps = allowedIpsRaw
+      .split(',')
+      .map((ip) => ip.trim())
+      .filter(Boolean);
+    const forwardedFor = req.headers['x-forwarded-for'];
+    const clientIp = (
+      Array.isArray(forwardedFor)
+        ? forwardedFor[0]
+        : String(forwardedFor || '').split(',')[0]
+    ).trim() || req.ip;
+
+    if (allowedIps.length > 0 && !allowedIps.includes(clientIp)) {
+      return res.status(403).json({
+        ResultCode: 1,
+        ResultDesc: 'Forbidden: unauthorized callback source.',
+      });
+    }
+  }
+
+  return next();
+};
+
+router.post('/mpesa/b2c-callback', verifyMpesaCallback, mpesaB2CCallback);
+router.post('/mpesa/timeout', verifyMpesaCallback, mpesaTimeout);
+router.post('/mpesa/stk-callback', verifyMpesaCallback, mpesaStkCallback);
 
 // ============================================================
 // PROTECTED ROUTES — STAFF / ADMIN

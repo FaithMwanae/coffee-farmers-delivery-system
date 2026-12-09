@@ -341,10 +341,10 @@ const processCoffeePayout = async ({
   } catch (error) {
     console.error(
       'B2C initiation error:',
-      error.response?.data || error.message
+      error.response?.data || error.data || error.message
     );
 
-    if (error.response) {
+    if (error.response || error.isDarajaRejection) {
       await pool.query(
         `UPDATE transactions
          SET status = 'Failed',
@@ -352,7 +352,9 @@ const processCoffeePayout = async ({
          WHERE id = $2
            AND status = 'Pending'`,
         [
-          JSON.stringify(error.response.data || error.message),
+          JSON.stringify(
+            error.response?.data || error.data || error.message
+          ),
           transaction.id,
         ]
       );
@@ -361,7 +363,7 @@ const processCoffeePayout = async ({
         success: false,
         transactionId: transaction.id,
         error: 'Safaricom rejected the B2C request.',
-        details: error.response.data || error.message,
+        details: error.response?.data || error.data || error.message,
       };
     }
 
@@ -651,46 +653,54 @@ export const bulkReleasePayments = async (req, res) => {
     failed: [],
   };
 
-  for (const farmerId of uniqueIds) {
-    try {
-      const result = await processCoffeePayout({
-        farmerId,
-        method,
-        releasedBy: req.user?.id,
-        description: 'Bulk Season Coffee Payout',
-      });
+  const BATCH_SIZE = 5;
 
-      if (result.success) {
-        results.success.push({
-          farmerId,
-          farmerName: result.farmerName,
-          amount: result.amount,
-          transactionId:
-            result.transaction?.id || result.transactionId,
-          status: result.status,
-          message: result.message,
-        });
-      } else {
-        results.failed.push({
-          farmerId,
-          error: result.error,
-        });
-      }
+  for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+    const batch = uniqueIds.slice(i, i + BATCH_SIZE);
 
-    } catch (error) {
-      console.error(
-        `Bulk payment failed for farmer ${farmerId}:`,
-        error.response?.data || error.message
-      );
+    await Promise.all(
+      batch.map(async (farmerId) => {
+        try {
+          const result = await processCoffeePayout({
+            farmerId,
+            method,
+            releasedBy: req.user?.id,
+            description: 'Bulk Season Coffee Payout',
+          });
 
-      results.failed.push({
-        farmerId,
-        error:
-          error.response?.data?.errorMessage ||
-          error.message ||
-          'Payment failed.',
-      });
-    }
+          if (result.success) {
+            results.success.push({
+              farmerId,
+              farmerName: result.farmerName,
+              amount: result.amount,
+              transactionId:
+                result.transaction?.id || result.transactionId,
+              status: result.status,
+              message: result.message,
+            });
+          } else {
+            results.failed.push({
+              farmerId,
+              error: result.error,
+            });
+          }
+        } catch (error) {
+          console.error(
+            `Bulk payment failed for farmer ${farmerId}:`,
+            error.response?.data || error.data || error.message
+          );
+
+          results.failed.push({
+            farmerId,
+            error:
+              error.response?.data?.errorMessage ||
+              error.data?.ResponseDescription ||
+              error.message ||
+              'Payment failed.',
+          });
+        }
+      })
+    );
   }
 
   return res.json({
@@ -767,7 +777,7 @@ export const collectViaStk = async (req, res) => {
       });
     }
 
-    if (input.upfront_payment_status !== 'Pending') {
+    if (!['Pending', 'Failed'].includes(input.upfront_payment_status)) {
       await client.query('ROLLBACK');
 
       return res.status(400).json({
@@ -775,7 +785,10 @@ export const collectViaStk = async (req, res) => {
       });
     }
 
-    if (input.mpesa_checkout_id) {
+    if (
+      input.upfront_payment_status === 'Pending' &&
+      input.mpesa_checkout_id
+    ) {
       await client.query('ROLLBACK');
 
       return res.status(409).json({
@@ -783,6 +796,8 @@ export const collectViaStk = async (req, res) => {
         checkoutRequestId: input.mpesa_checkout_id,
       });
     }
+
+    const previousInputStatus = input.upfront_payment_status;
 
     const amount = Math.round(Number(input.upfront_amount));
 
@@ -805,13 +820,13 @@ export const collectViaStk = async (req, res) => {
     }
 
     const transactionRes = await client.query(
-      `SELECT id
+      `SELECT id, status
        FROM transactions
        WHERE input_id = $1
          AND farmer_id = $2
          AND type = 'Payment'
          AND payment_method = 'M-Pesa STK'
-         AND status = 'Pending'
+         AND status IN ('Pending', 'Failed')
        ORDER BY id DESC
        LIMIT 1
        FOR UPDATE`,
@@ -827,11 +842,27 @@ export const collectViaStk = async (req, res) => {
     }
 
     const transactionId = transactionRes.rows[0].id;
+    const previousTxStatus = transactionRes.rows[0].status;
 
-    // Reserve the input before sending the STK request.
+    // Reset failed retry state and reserve the input before sending the STK request.
+    if (previousTxStatus === 'Failed' || previousInputStatus === 'Failed') {
+      await client.query(
+        `UPDATE transactions
+         SET status = 'Pending',
+             checkout_request_id = NULL,
+             mpesa_receipt = NULL,
+             mpesa_result_code = NULL,
+             callback_processed_at = NULL,
+             notes = 'Retrying M-Pesa STK payment.'
+         WHERE id = $1`,
+        [transactionId]
+      );
+    }
+
     await client.query(
       `UPDATE inputs
-       SET upfront_payment_status = 'Processing'
+       SET upfront_payment_status = 'Processing',
+           mpesa_checkout_id = NULL
        WHERE id = $1`,
       [inputId]
     );
@@ -855,25 +886,33 @@ export const collectViaStk = async (req, res) => {
       stkAccepted = true;
 
     } catch (stkError) {
-      // Only an explicit HTTP rejection allows resetting
+      // Only an explicit HTTP/Daraja rejection allows resetting
       // the reservation. Network errors are ambiguous.
-      if (stkError.response) {
+      const isRejected = Boolean(
+        stkError.response || stkError.isDarajaRejection
+      );
+
+      if (isRejected) {
         await pool.query(
           `UPDATE inputs
-           SET upfront_payment_status = 'Pending'
-           WHERE id = $1
+           SET upfront_payment_status = $1
+           WHERE id = $2
              AND upfront_payment_status = 'Processing'
              AND mpesa_checkout_id IS NULL`,
-          [inputId]
+          [previousInputStatus, inputId]
         );
 
         await pool.query(
           `UPDATE transactions
-           SET notes = $1
-           WHERE id = $2
+           SET status = $1,
+               notes = $2
+           WHERE id = $3
              AND status = 'Pending'`,
           [
-            `Safaricom rejected STK request: ${JSON.stringify(stkError.response.data || stkError.message)}`,
+            previousTxStatus,
+            `Safaricom rejected STK request: ${JSON.stringify(
+              stkError.response?.data || stkError.data || stkError.message
+            )}`,
             transactionId,
           ]
         );
@@ -958,7 +997,12 @@ export const collectViaStk = async (req, res) => {
     } catch {}
 
     // Never reset after an accepted or ambiguous STK request.
-    if (reservationMade && !stkAccepted && !error.response) {
+    if (
+      reservationMade &&
+      !stkAccepted &&
+      !error.response &&
+      !error.isDarajaRejection
+    ) {
       console.warn(
         `STK outcome uncertain for input ${inputId}. Keeping Processing status.`
       );
@@ -966,20 +1010,22 @@ export const collectViaStk = async (req, res) => {
 
     console.error(
       'STK Push Error:',
-      error.response?.data || error.message
+      error.response?.data || error.data || error.message
     );
 
     if (res.headersSent) {
       return;
     }
 
-    return res.status(error.response ? 400 : 202).json({
+    const isRejected = Boolean(error.response || error.isDarajaRejection);
+
+    return res.status(isRejected ? 400 : 202).json({
       success: false,
-      status: error.response ? 'Rejected' : 'Processing',
-      message: error.response
+      status: isRejected ? 'Rejected' : 'Processing',
+      message: isRejected
         ? 'Safaricom rejected the STK request.'
         : 'STK request outcome is uncertain. Check the transaction before retrying.',
-      details: error.response?.data || error.message,
+      details: error.response?.data || error.data || error.message,
     });
 
   } finally {
@@ -1026,11 +1072,15 @@ export const mpesaB2CCallback = async (req, res) => {
         (item) => item.Key === 'TransactionReceipt'
       )?.Value || null;
 
+    const callbackAmount = parameters.find(
+      (item) => item.Key === 'TransactionAmount'
+    )?.Value;
+
     await client.query('BEGIN');
     transactionStarted = true;
 
     const txRes = await client.query(
-      `SELECT id, status
+      `SELECT id, status, amount
        FROM transactions
        WHERE type = 'Payment'
          AND input_id IS NULL
@@ -1064,28 +1114,58 @@ export const mpesaB2CCallback = async (req, res) => {
 
     if (!['Completed', 'Failed'].includes(transaction.status)) {
       const successful = Number(ResultCode) === 0;
+      const amountMismatch =
+        successful &&
+        callbackAmount != null &&
+        Number.isFinite(Number(callbackAmount)) &&
+        Math.abs(Number(callbackAmount) - Number(transaction.amount)) > 1;
 
-      await client.query(
-        `UPDATE transactions
-         SET status = $1,
-             originator_conversation_id = $2,
-             conversation_id = $3,
-             reference = $2,
-             mpesa_receipt = $4,
-             mpesa_result_code = $5,
-             callback_processed_at = NOW(),
-             notes = $6
-         WHERE id = $7`,
-        [
-          successful ? 'Completed' : 'Failed',
-          OriginatorConversationID,
-          ConversationID || null,
-          receipt,
-          Number(ResultCode),
-          ResultDesc || null,
-          transaction.id,
-        ]
-      );
+      if (amountMismatch) {
+        console.warn(
+          `[B2C Callback] Amount mismatch for tx ${transaction.id}: expected ${transaction.amount}, got ${callbackAmount}`
+        );
+
+        await client.query(
+          `UPDATE transactions
+           SET originator_conversation_id = $1,
+               conversation_id = $2,
+               mpesa_receipt = $3,
+               mpesa_result_code = $4,
+               callback_processed_at = NOW(),
+               notes = $5
+           WHERE id = $6`,
+          [
+            OriginatorConversationID,
+            ConversationID || null,
+            receipt,
+            Number(ResultCode),
+            `Callback amount mismatch (expected ${transaction.amount}, got ${callbackAmount}). Manual reconciliation required.`,
+            transaction.id,
+          ]
+        );
+      } else {
+        await client.query(
+          `UPDATE transactions
+           SET status = $1,
+               originator_conversation_id = $2,
+               conversation_id = $3,
+               reference = $2,
+               mpesa_receipt = $4,
+               mpesa_result_code = $5,
+               callback_processed_at = NOW(),
+               notes = $6
+           WHERE id = $7`,
+          [
+            successful ? 'Completed' : 'Failed',
+            OriginatorConversationID,
+            ConversationID || null,
+            receipt,
+            Number(ResultCode),
+            ResultDesc || null,
+            transaction.id,
+          ]
+        );
+      }
     }
 
     await client.query('COMMIT');
@@ -1147,13 +1227,14 @@ export const mpesaStkCallback = async (req, res) => {
     const getValue = (name) => items.find((i) => i.Name === name)?.Value;
 
     const receipt = getValue('MpesaReceiptNumber');
+    const paidAmount = getValue('Amount');
     const successful = Number(ResultCode) === 0;
 
     await client.query('BEGIN');
     transactionStarted = true;
 
     const txRes = await client.query(
-      `SELECT id, input_id, status
+      `SELECT id, input_id, status, amount, mpesa_receipt
        FROM transactions
        WHERE checkout_request_id = $1
          AND type = 'Payment'
@@ -1166,37 +1247,90 @@ export const mpesaStkCallback = async (req, res) => {
     if (txRes.rows.length > 0) {
       const transaction = txRes.rows[0];
 
-      await client.query(
-        `UPDATE transactions
-         SET status = $1,
-             mpesa_receipt = $2,
-             notes = $3,
-             callback_processed_at = NOW()
-         WHERE id = $4`,
-        [
-          successful ? 'Completed' : 'Failed',
-          receipt || null,
-          ResultDesc || null,
-          transaction.id,
-        ]
-      );
+      if (['Completed', 'Failed'].includes(transaction.status)) {
+        // Backfill real M-Pesa receipt if reconciler settled earlier with placeholder.
+        if (
+          transaction.status === 'Completed' &&
+          successful &&
+          receipt &&
+          (!transaction.mpesa_receipt ||
+            transaction.mpesa_receipt === 'STK-RECONCILED')
+        ) {
+          await client.query(
+            `UPDATE transactions
+             SET mpesa_receipt = $1,
+                 mpesa_result_code = $2,
+                 callback_processed_at = NOW()
+             WHERE id = $3`,
+            [receipt, Number(ResultCode), transaction.id]
+          );
+        }
+      } else {
+        const amountMismatch =
+          successful &&
+          paidAmount != null &&
+          Number.isFinite(Number(paidAmount)) &&
+          Math.abs(
+            Number(paidAmount) - Math.round(Number(transaction.amount))
+          ) > 1;
 
-      if (transaction.input_id) {
-        await client.query(
-          `UPDATE inputs
-           SET upfront_payment_status = $1,
-               upfront_payment_method = 'M-Pesa STK'
-           WHERE id = $2`,
-          [
-            successful ? 'Paid' : 'Failed',
-            transaction.input_id,
-          ]
-        );
+        if (amountMismatch) {
+          console.warn(
+            `[STK Callback] Amount mismatch for tx ${transaction.id}: expected ${transaction.amount}, got ${paidAmount}`
+          );
+
+          await client.query(
+            `UPDATE transactions
+             SET mpesa_receipt = $1,
+                 mpesa_result_code = $2,
+                 callback_processed_at = NOW(),
+                 notes = $3
+             WHERE id = $4`,
+            [
+              receipt || null,
+              Number(ResultCode),
+              `STK callback amount mismatch (expected ${transaction.amount}, got ${paidAmount}). Manual reconciliation required.`,
+              transaction.id,
+            ]
+          );
+        } else {
+          await client.query(
+            `UPDATE transactions
+             SET status = $1,
+                 mpesa_receipt = $2,
+                 mpesa_result_code = $3,
+                 notes = $4,
+                 callback_processed_at = NOW()
+             WHERE id = $5`,
+            [
+              successful ? 'Completed' : 'Failed',
+              receipt || null,
+              Number.isFinite(Number(ResultCode))
+                ? Number(ResultCode)
+                : null,
+              ResultDesc || null,
+              transaction.id,
+            ]
+          );
+
+          if (transaction.input_id) {
+            await client.query(
+              `UPDATE inputs
+               SET upfront_payment_status = $1,
+                   upfront_payment_method = 'M-Pesa STK'
+               WHERE id = $2`,
+              [
+                successful ? 'Paid' : 'Failed',
+                transaction.input_id,
+              ]
+            );
+          }
+
+          console.log(
+            `[STK Callback] ${CheckoutRequestID}: ${successful ? 'PAID' : 'FAILED'}`
+          );
+        }
       }
-
-      console.log(
-        `[STK Callback] ${CheckoutRequestID}: ${successful ? 'PAID' : 'FAILED'}`
-      );
     } else {
       console.warn(
         '[STK Callback] No matching transaction for CheckoutRequestID:',
@@ -1227,10 +1361,192 @@ export const mpesaStkCallback = async (req, res) => {
 export const mpesaTimeout = async (req, res) => {
   console.warn('[M-Pesa Timeout Callback]:', req.body);
 
+  const payload = req.body?.Result || req.body || {};
+  const originatorId = payload.OriginatorConversationID;
+  const conversationId = payload.ConversationID;
+  const resultDesc =
+    payload.ResultDesc || 'M-Pesa request timed out on Safaricom queue.';
+
+  if (originatorId || conversationId) {
+    const client = await pool.connect();
+    let txStarted = false;
+
+    try {
+      await client.query('BEGIN');
+      txStarted = true;
+
+      const txRes = await client.query(
+        `SELECT id, status
+         FROM transactions
+         WHERE type = 'Payment'
+           AND input_id IS NULL
+           AND status = 'Pending'
+           AND (
+             ($1::text IS NOT NULL AND (originator_conversation_id = $1 OR reference = $1))
+             OR ($2::text IS NOT NULL AND conversation_id = $2)
+           )
+         ORDER BY id DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [originatorId || null, conversationId || null]
+      );
+
+      if (txRes.rows.length > 0) {
+        await client.query(
+          `UPDATE transactions
+           SET status = 'Failed',
+               mpesa_result_code = COALESCE($1, mpesa_result_code),
+               notes = $2,
+               callback_processed_at = NOW()
+           WHERE id = $3`,
+          [
+            payload.ResultCode != null && Number.isFinite(Number(payload.ResultCode))
+              ? Number(payload.ResultCode)
+              : null,
+            resultDesc,
+            txRes.rows[0].id,
+          ]
+        );
+      }
+
+      await client.query('COMMIT');
+      txStarted = false;
+    } catch (error) {
+      if (txStarted) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {}
+      }
+      console.error('[M-Pesa Timeout Callback Error]:', error);
+    } finally {
+      client.release();
+    }
+  }
+
   return res.json({
     ResultCode: 0,
     ResultDesc: 'Accepted',
   });
+};
+
+// ============================================================
+// SHARED HELPER: APPLY STK QUERY RESULT TO DATABASE
+// ============================================================
+
+const TERMINAL_STK_FAILURE_CODES = ['1037', '1032', '1', '2001'];
+
+export const applyStkDarajaOutcome = async (
+  transactionId,
+  darajaResponse,
+  source = 'STK Query'
+) => {
+  const resultCode = String(darajaResponse?.ResultCode ?? '');
+  const resultDesc = darajaResponse?.ResultDesc || '';
+
+  const isSuccess = resultCode === '0';
+  const isFailure = TERMINAL_STK_FAILURE_CODES.includes(resultCode);
+
+  if (!isSuccess && !isFailure) {
+    return null;
+  }
+
+  const client = await pool.connect();
+  let txStarted = false;
+
+  try {
+    await client.query('BEGIN');
+    txStarted = true;
+
+    const txRes = await client.query(
+      `SELECT id, input_id, status, mpesa_receipt
+       FROM transactions
+       WHERE id = $1
+         AND type = 'Payment'
+         AND input_id IS NOT NULL
+       LIMIT 1
+       FOR UPDATE`,
+      [transactionId]
+    );
+
+    if (txRes.rows.length === 0) {
+      await client.query('COMMIT');
+      txStarted = false;
+      return null;
+    }
+
+    const tx = txRes.rows[0];
+
+    if (['Completed', 'Failed'].includes(tx.status)) {
+      await client.query('COMMIT');
+      txStarted = false;
+      return tx.status;
+    }
+
+    if (isSuccess) {
+      const receiptMatch = resultDesc.match(
+        /TransactionReceipt:\s*([A-Z0-9]+)/i
+      );
+      const receipt =
+        tx.mpesa_receipt ||
+        (receiptMatch ? receiptMatch[1] : 'STK-RECONCILED');
+
+      await client.query(
+        `UPDATE transactions
+         SET status = 'Completed',
+             mpesa_receipt = $1,
+             mpesa_result_code = 0,
+             notes = $2,
+             callback_processed_at = NOW()
+         WHERE id = $3`,
+        [receipt, `Confirmed via ${source}`, tx.id]
+      );
+
+      if (tx.input_id) {
+        await client.query(
+          `UPDATE inputs
+           SET upfront_payment_status = 'Paid'
+           WHERE id = $1`,
+          [tx.input_id]
+        );
+      }
+
+      await client.query('COMMIT');
+      txStarted = false;
+      return 'Completed';
+    }
+
+    await client.query(
+      `UPDATE transactions
+       SET status = 'Failed',
+           mpesa_result_code = $1,
+           notes = $2,
+           callback_processed_at = NOW()
+       WHERE id = $3`,
+      [Number(resultCode), `${source} Failed: ${resultDesc}`, tx.id]
+    );
+
+    if (tx.input_id) {
+      await client.query(
+        `UPDATE inputs
+         SET upfront_payment_status = 'Failed'
+         WHERE id = $1`,
+        [tx.input_id]
+      );
+    }
+
+    await client.query('COMMIT');
+    txStarted = false;
+    return 'Failed';
+  } catch (error) {
+    if (txStarted) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {}
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 };
 
 // ============================================================
@@ -1289,6 +1605,7 @@ export const stkQuery = async (req, res) => {
       return res.json({
         success: true,
         message: 'Transaction already has a final status.',
+        currentDatabaseStatus: transaction.status,
         transaction,
       });
     }
@@ -1297,13 +1614,19 @@ export const stkQuery = async (req, res) => {
       transaction.checkout_request_id
     );
 
+    const syncedStatus = await applyStkDarajaOutcome(
+      transaction.id,
+      darajaResponse,
+      'STK Query'
+    );
+
     return res.json({
       success: true,
       message: 'STK Query submitted successfully.',
       transactionId: transaction.id,
       inputId: transaction.input_id,
       checkoutRequestId: transaction.checkout_request_id,
-      currentDatabaseStatus: transaction.status,
+      currentDatabaseStatus: syncedStatus || transaction.status,
       darajaResponse,
     });
 

@@ -118,15 +118,16 @@ const InputManagement = () => {
         }
         if (dbStatus === 'Failed') {
           clearInterval(pollInterval);
-          toast.error('❌ Payment failed. Please retry or use another method.');
+          toast.error('❌ Payment failed. You can retry sending the M-Pesa prompt.');
           setStkSent(false);
           setIssuedTransactionId(null);
+          setReference('');
           loadData();
           return;
         }
 
         const daraja = status?.darajaResponse || {};
-        const resultCode = String(daraja.ResultCode || '');
+        const resultCode = String(daraja.ResultCode ?? '');
         const errorCode = String(daraja.errorCode || '');
 
         // 500.001.1001 & 500.002.1001 = Safaricom still processing, keep polling
@@ -156,17 +157,25 @@ const InputManagement = () => {
 
         if (resultCode === '1037' || resultCode === '1032') {
           clearInterval(pollInterval);
-          toast.error('❌ Farmer cancelled the prompt or it timed out.');
+          toast.error('❌ Farmer cancelled the prompt or it timed out. You can retry.');
           setStkSent(false);
           setIssuedTransactionId(null);
+          setReference('');
+          loadData();
           return;
         }
 
-        if (resultCode === '1') {
+        if (resultCode === '1' || resultCode === '2001') {
           clearInterval(pollInterval);
-          toast.error('❌ Insufficient M-Pesa balance.');
+          toast.error(
+            resultCode === '1'
+              ? '❌ Insufficient M-Pesa balance.'
+              : '❌ Invalid M-Pesa PIN entered.'
+          );
           setStkSent(false);
           setIssuedTransactionId(null);
+          setReference('');
+          loadData();
           return;
         }
       } catch (err) {
@@ -234,6 +243,19 @@ const InputManagement = () => {
     setPaymentMethod('Cash');
     setReference('');
     setIssuedInput(null);
+    setIssuedTransactionId(null);
+    setStkSent(false);
+    setShowModal(true);
+  };
+
+  // ============================================
+  // OPEN RETRY STK MODAL FROM HISTORY
+  // ============================================
+  const openRetryStkModal = (input) => {
+    setSelected(input);
+    setIssuedInput(input);
+    setPaymentMethod('M-Pesa STK');
+    setReference('');
     setIssuedTransactionId(null);
     setStkSent(false);
     setShowModal(true);
@@ -727,6 +749,33 @@ const InputManagement = () => {
           {formatCurrency(value)}
         </span>
       ),
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      render: (_, row) => {
+        const canTriggerStk =
+          row.status === 'Issued' &&
+          row.upfrontPaymentMethod === 'M-Pesa STK' &&
+          Number(row.upfrontAmount) > 0 &&
+          (row.upfrontPaymentStatus === 'Failed' ||
+            (row.upfrontPaymentStatus === 'Pending' &&
+              !row.mpesaCheckoutId));
+
+        if (!canTriggerStk) return null;
+
+        return (
+          <Button
+            size="sm"
+            variant="outline-success"
+            onClick={() => openRetryStkModal(row)}
+          >
+            {row.upfrontPaymentStatus === 'Failed'
+              ? 'Retry STK'
+              : 'Send STK'}
+          </Button>
+        );
+      },
     },
   ];
 
