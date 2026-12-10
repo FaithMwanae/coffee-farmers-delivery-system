@@ -168,15 +168,15 @@ PostgreSQL Database (pg connection pool)
 
 ```text
 coffee-farmers-delivery-system/
-├── package.json
 ├── README.md
 ├── backend/
 │   ├── .env.example
 │   ├── package.json
-│   ├── server.js                  # Express app entry point, routes & STK reconciler startup
+│   ├── server.js                  # Express app entry point, routes & STK/B2C reconciler startup
 │   ├── config/
 │   │   ├── email.js               # Brevo HTTP API email service
-│   │   ├── initDb.js              # PostgreSQL schema & seed runner
+│   │   ├── initDb.js              # PostgreSQL schema, migrations & seed runner
+│   │   ├── migrations.sql         # Idempotent extended tables & column migrations
 │   │   ├── pool.js                # pg Pool configuration
 │   │   ├── schema.sql             # Core tables and initial seed data
 │   │   └── upload.js              # Multer disk storage for PDF forms (backend/uploads/forms)
@@ -217,6 +217,7 @@ coffee-farmers-delivery-system/
 │   │   └── smsService.js          # Africa's Talking SMS dispatcher
 │   └── utils/
 │       ├── passwordValidator.js
+│       ├── paymentCalculations.js # Shared gross, cooperative fee, loan interest & net pay logic
 │       └── tokenUtils.js
 └── frontend/
     ├── .env.example
@@ -504,7 +505,7 @@ Base URL (local): `http://localhost:5000`
 | `POST` / `PUT` / `DELETE` | `/api/announcements`, `/:id` | Staff, Admin | Create/update (with Cloudinary upload & SMS/Email) or delete announcements |
 | `GET` | `/api/forms`, `/:id/download` | Authenticated | List or download cooperative PDF forms |
 | `POST` / `DELETE` | `/api/forms`, `/:id` | Staff/Admin/CEO (POST), Admin/CEO (DELETE) | Upload or delete official PDF forms |
-| `POST` | `/api/notifications/test-sms` | Public | Send a test SMS via Africa's Talking |
+| `POST` | `/api/notifications/test-sms` | Staff, Admin, CEO | Send a test SMS via Africa's Talking |
 
 ---
 

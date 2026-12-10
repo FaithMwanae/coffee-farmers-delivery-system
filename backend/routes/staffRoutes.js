@@ -14,11 +14,6 @@ import {
   getDeliveryReportByFarmer,
   getPaymentSchedule,
   getReleasedPayments,
-  getAllInputs,
-  getPendingInputsCount,
-  updateInputStatus,
-  issueInput,
-  getFilteredInputs, // ⭐ NEW: Import for date-filtered inputs
 } from '../controllers/staffController.js';
 
 import { authenticate } from '../middleware/auth.js';
@@ -89,17 +84,7 @@ router.get('/payments/grouped', getPaymentsGrouped);
 router.get('/payments', getPaymentSchedule);
 router.get('/payments/released', getReleasedPayments);
 
-// ============================================
-// FARM INPUTS
-// ============================================
-router.get('/inputs', getAllInputs);
-router.get('/inputs/count', getPendingInputsCount);
-
-// ⭐ NEW: Fetch inputs filtered by date range (daily, weekly, monthly, yearly)
-router.get('/inputs/filtered', getFilteredInputs);
-
-router.put('/inputs/:id/status', updateInputStatus);
-router.post('/inputs/:id/issue', issueInput);
+// Farm inputs are handled by inputRoutes.js (/api/staff/inputs).
 
 // ============================================
 // REPORTS AND ANALYTICS

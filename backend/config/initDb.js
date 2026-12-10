@@ -20,11 +20,14 @@ async function initDatabase() {
     console.log('🔑 Using plain-text password for seed users.');
 
     const schemaPath = path.join(__dirname, 'schema.sql');
-    let sql = fs.readFileSync(schemaPath, 'utf-8');
+    const migrationsPath = path.join(__dirname, 'migrations.sql');
+    const sql = fs.readFileSync(schemaPath, 'utf-8');
+    const migrationsSql = fs.readFileSync(migrationsPath, 'utf-8');
 
     console.log('⚙️  Executing schema creation and seeding tables...');
     await client.query('BEGIN');
     await client.query(sql);
+    await client.query(migrationsSql);
     await client.query('COMMIT');
 
     console.log('');

@@ -1,63 +1,95 @@
 
 import pool from '../config/pool.js';
 
+const mapInputRow = (r) => ({
+  id: r.id,
+  farmerId: r.farmer_id,
+  farmerName: r.farmer_name,
+  memberNo: r.member_no,
+  inputType: r.input_type,
+  description: r.description,
+  quantity: Number(r.quantity),
+  unit: r.unit,
+  unitCost: Number(r.unit_cost),
+  totalCost: Number(r.total_cost),
+  date: r.date,
+  status: r.status,
+  requestedBy: r.requested_by,
+  upfrontPercentage: Number(r.upfront_percentage || 0),
+  upfrontAmount: Number(r.upfront_amount || 0),
+  deductedAmount: Number(r.deducted_amount || 0),
+  upfrontPaymentMethod: r.upfront_payment_method,
+  upfrontPaymentReference: r.upfront_payment_reference,
+  upfrontPaymentStatus: r.upfront_payment_status || 'Pending',
+  mpesaCheckoutId: r.mpesa_checkout_id || null,
+  mpesaReceipt: r.mpesa_receipt || null,
+  defaultPrice:
+    r.inventory_price != null ? Number(r.inventory_price) : null,
+});
+
+const queryInputs = async (whereClause = '', params = []) => {
+  const result = await pool.query(
+    `SELECT
+        i.*,
+        f.name AS farmer_name,
+        f.member_no,
+        inv.price AS inventory_price
+     FROM inputs i
+     JOIN farmers f ON f.id = i.farmer_id
+     LEFT JOIN farm_inputs_inventory inv
+       ON (
+         inv.name ILIKE '%' || i.input_type || '%'
+         OR i.input_type ILIKE '%' || inv.name || '%'
+       )
+       AND inv.is_active = TRUE
+     ${whereClause}
+     ORDER BY i.date DESC, i.id DESC`,
+    params
+  );
+
+  return result.rows.map(mapInputRow);
+};
+
 // ============================================
 // GET /api/staff/inputs
 // GET ALL FARM INPUT REQUESTS
 // ============================================
 export const getAllInputs = async (req, res) => {
   try {
-    const result = await pool.query(
-      `SELECT
-          i.*,
-          f.name AS farmer_name,
-          f.member_no,
-          inv.price AS inventory_price
-       FROM inputs i
-       JOIN farmers f ON f.id = i.farmer_id
-       LEFT JOIN farm_inputs_inventory inv
-         ON (
-           inv.name ILIKE '%' || i.input_type || '%'
-           OR i.input_type ILIKE '%' || inv.name || '%'
-         )
-         AND inv.is_active = TRUE
-       ORDER BY i.date DESC, i.id DESC`
-    );
-
-    res.json(
-      result.rows.map((r) => ({
-        id: r.id,
-        farmerId: r.farmer_id,
-        farmerName: r.farmer_name,
-        memberNo: r.member_no,
-        inputType: r.input_type,
-        description: r.description,
-        quantity: Number(r.quantity),
-        unit: r.unit,
-        unitCost: Number(r.unit_cost),
-        totalCost: Number(r.total_cost),
-        date: r.date,
-        status: r.status,
-        requestedBy: r.requested_by,
-        upfrontPercentage: Number(r.upfront_percentage || 0),
-        upfrontAmount: Number(r.upfront_amount || 0),
-        deductedAmount: Number(r.deducted_amount || 0),
-        upfrontPaymentMethod: r.upfront_payment_method,
-        upfrontPaymentReference: r.upfront_payment_reference,
-        upfrontPaymentStatus: r.upfront_payment_status || 'Pending',
-        mpesaCheckoutId: r.mpesa_checkout_id || null,
-        mpesaReceipt: r.mpesa_receipt || null,
-        defaultPrice:
-          r.inventory_price != null
-            ? Number(r.inventory_price)
-            : null,
-      }))
-    );
+    res.json(await queryInputs());
   } catch (error) {
     console.error('Get inputs error:', error);
 
     res.status(500).json({
       message: 'Server error loading inputs.',
+    });
+  }
+};
+
+// ============================================
+// GET /api/staff/inputs/filtered
+// GET INPUTS FILTERED BY DATE RANGE
+// ============================================
+export const getFilteredInputs = async (req, res) => {
+  const { range = 'yearly' } = req.query;
+
+  const intervals = {
+    daily: '1 day',
+    weekly: '7 days',
+    monthly: '1 month',
+    yearly: '1 year',
+  };
+  const interval = intervals[range] || '1 year';
+
+  try {
+    res.json(
+      await queryInputs('WHERE i.date >= NOW() - $1::interval', [interval])
+    );
+  } catch (error) {
+    console.error('Get filtered inputs error:', error);
+
+    res.status(500).json({
+      message: 'Server error loading filtered inputs.',
     });
   }
 };

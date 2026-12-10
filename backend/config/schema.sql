@@ -22,7 +22,7 @@ CREATE TABLE users (
   name VARCHAR(255) NOT NULL,
   email VARCHAR(255) UNIQUE NOT NULL,
   password VARCHAR(255) NOT NULL,
-  role VARCHAR(50) NOT NULL CHECK (role IN ('farmer', 'staff', 'admin')),
+  role VARCHAR(50) NOT NULL CHECK (role IN ('farmer', 'staff', 'admin', 'ceo')),
   status VARCHAR(50) DEFAULT 'Active' CHECK (status IN ('Active', 'Inactive')),
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

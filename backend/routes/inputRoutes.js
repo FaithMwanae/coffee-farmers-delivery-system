@@ -1,6 +1,7 @@
 import express from 'express';
 import {
   getAllInputs,
+  getFilteredInputs,
   getPendingInputsCount,
   recordInput,
   updateInputStatus,
@@ -15,8 +16,9 @@ const router = express.Router();
 router.use(authenticate);
 router.use(allowRoles('staff', 'admin', 'ceo'));
 
-// Badge count for sidebar
+// Badge count and filtered list
 router.get('/count', getPendingInputsCount);
+router.get('/filtered', getFilteredInputs);
 
 // Inputs CRUD
 router.get('/', getAllInputs);
