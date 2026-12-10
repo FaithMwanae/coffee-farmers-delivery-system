@@ -136,7 +136,8 @@ const sendDeliverySMS = async ({
 
     if (logResult.rows.length === 0) {
       summary.skipped = true;
-      summary.reason = 'An SMS log already exists for this delivery.';
+      summary.reason =
+        'An SMS log already exists for this delivery.';
       return summary;
     }
 
@@ -150,11 +151,31 @@ const sendDeliverySMS = async ({
       message,
     });
 
-    const recipient =
-      smsResponse?.SMSMessageData?.Recipients?.[0] || {};
+    // ----------------------------------------
+    // 5. Log actual provider response
+    // ----------------------------------------
+    console.log(
+      '[DELIVERY SMS] Africa\'s Talking response:',
+      JSON.stringify(smsResponse, null, 2)
+    );
+
+    const smsData = smsResponse?.SMSMessageData;
+    const recipient = smsData?.Recipients?.[0];
 
     // ----------------------------------------
-    // 5. Update SMS log
+    // 6. Validate provider response
+    // ----------------------------------------
+    if (!recipient || Number(recipient.statusCode) !== 100) {
+      const providerError =
+        recipient?.status ||
+        smsData?.Message ||
+        'Africa\'s Talking did not confirm SMS submission.';
+
+      throw new Error(providerError);
+    }
+
+    // ----------------------------------------
+    // 7. Update SMS log after acceptance
     // ----------------------------------------
     await pool.query(
       `UPDATE delivery_sms_logs
@@ -165,7 +186,7 @@ const sendDeliverySMS = async ({
        WHERE id = $3`,
       [
         recipient.messageId || null,
-        recipient.status || 'Accepted by provider',
+        recipient.status || 'Success',
         smsLogId,
       ]
     );
@@ -173,12 +194,19 @@ const sendDeliverySMS = async ({
     summary.submitted = true;
 
     return summary;
+
   } catch (error) {
-    console.error('Delivery SMS error:', error.message);
+    console.error(
+      '[DELIVERY SMS] Error:',
+      error.message
+    );
 
     summary.failed = true;
     summary.reason = error.message;
 
+    // ----------------------------------------
+    // 8. Record failed SMS
+    // ----------------------------------------
     if (smsLogId) {
       try {
         await pool.query(
@@ -191,7 +219,7 @@ const sendDeliverySMS = async ({
         );
       } catch (logError) {
         console.error(
-          'Delivery SMS log update error:',
+          '[DELIVERY SMS] Log update error:',
           logError.message
         );
       }
