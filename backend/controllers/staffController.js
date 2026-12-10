@@ -468,9 +468,10 @@ export const getPaymentSchedule = async (req, res) => {
         f.total_delivered,
         COALESCE(SUM(CASE WHEN t.type = 'Advance' AND t.status = 'Completed' THEN t.amount END), 0) AS advances,
         COALESCE(SUM(CASE WHEN t.type = 'Deduction' AND t.status = 'Completed' THEN t.amount END), 0) AS deductions,
-        COALESCE(SUM(CASE WHEN t.type = 'Payment' AND t.status = 'Completed' THEN t.amount END), 0) AS payments,
+        COALESCE(SUM(CASE WHEN t.type = 'Payment' AND t.status = 'Completed' AND t.input_id IS NULL THEN t.amount END), 0) AS payments,
         COALESCE(SUM(
           CASE WHEN t.type = 'Payment' AND t.status = 'Completed'
+                    AND t.input_id IS NULL
                     AND EXTRACT(YEAR FROM t.date) = $1
                THEN t.amount END
         ), 0) AS paid_this_year
@@ -541,6 +542,7 @@ export const getReleasedPayments = async (req, res) => {
        LEFT JOIN users u ON u.id = t.approved_by
        WHERE t.type = 'Payment'
          AND t.status = 'Completed'
+         AND t.input_id IS NULL
          AND EXTRACT(YEAR FROM t.date) = $1
        ORDER BY t.date DESC, t.id DESC`,
       [year]
@@ -731,9 +733,10 @@ export const getPaymentsGrouped = async (req, res) => {
         (SELECT rate_per_kg FROM settings LIMIT 1) AS rate,
         COALESCE(SUM(CASE WHEN t.type = 'Advance' AND t.status = 'Completed' THEN t.amount END), 0) AS advances,
         COALESCE(SUM(CASE WHEN t.type = 'Deduction' AND t.status = 'Completed' THEN t.amount END), 0) AS deductions,
-        COALESCE(SUM(CASE WHEN t.type = 'Payment' AND t.status = 'Completed' THEN t.amount END), 0) AS payments,
+        COALESCE(SUM(CASE WHEN t.type = 'Payment' AND t.status = 'Completed' AND t.input_id IS NULL THEN t.amount END), 0) AS payments,
         COALESCE(SUM(
           CASE WHEN t.type = 'Payment' AND t.status = 'Completed'
+                    AND t.input_id IS NULL
                     AND EXTRACT(YEAR FROM t.date) = $1
                THEN t.amount END
         ), 0) AS paid_this_year

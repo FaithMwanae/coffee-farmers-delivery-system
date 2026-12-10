@@ -373,6 +373,7 @@ const PaymentProcessing = () => {
           'Gross',
           'Advances',
           'Deductions',
+          'Paid',
           'Net',
           'Status',
         ]
@@ -398,6 +399,7 @@ const PaymentProcessing = () => {
           payment.gross || 0,
           payment.advances || 0,
           payment.deductions || 0,
+          payment.payments || 0,
           payment.net ?? payment.netPayable ?? 0,
           payment.status || 'Pending',
         ];
@@ -505,6 +507,15 @@ const PaymentProcessing = () => {
       label: 'Deductions',
       render: (value) => (
         <span className="num text-danger">
+          − {formatCurrency(value)}
+        </span>
+      ),
+    },
+    {
+      key: 'payments',
+      label: 'Paid',
+      render: (value) => (
+        <span className="num text-muted">
           − {formatCurrency(value)}
         </span>
       ),

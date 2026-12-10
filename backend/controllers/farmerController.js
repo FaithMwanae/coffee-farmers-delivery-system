@@ -58,7 +58,7 @@ export const getDashboard = async (req, res) => {
     const txResult = await pool.query(
       `SELECT
         COALESCE(SUM(CASE WHEN type = 'Advance' AND status = 'Completed' THEN amount END), 0) AS advances,
-        COALESCE(SUM(CASE WHEN type = 'Payment' AND status = 'Completed' THEN amount END), 0) AS payments,
+        COALESCE(SUM(CASE WHEN type = 'Payment' AND status = 'Completed' AND input_id IS NULL THEN amount END), 0) AS payments,
         COALESCE(SUM(CASE WHEN type = 'Deduction' AND status = 'Completed' THEN amount END), 0) AS deductions
        FROM transactions
        WHERE farmer_id = $1`,
