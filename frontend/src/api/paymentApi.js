@@ -69,6 +69,13 @@ export const paymentApi = {
     const { data } = await client.post(`/payments/${id}/approve`);
     return data;
   },
+
+  markFailed: async (id, reason) => {
+    const { data } = await client.post(`/payments/${id}/mark-failed`, {
+      reason,
+    });
+    return data;
+  },
 };
 
 export default paymentApi;

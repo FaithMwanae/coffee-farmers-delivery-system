@@ -39,6 +39,7 @@ const PaymentProcessing = () => {
   const [error, setError] = useState('');
 
   const [releasing, setReleasing] = useState(false);
+  const [resolvingId, setResolvingId] = useState(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Release modal
@@ -141,6 +142,36 @@ const PaymentProcessing = () => {
       toast.success('Payment data refreshed');
     } finally {
       setIsRefreshing(false);
+    }
+  };
+
+  const handleMarkFailed = async (row) => {
+    if (resolvingId) return;
+
+    const warning = row.hasDarajaRef
+      ? `This payout (${row.reference}) was submitted to Safaricom. Confirm on the Safaricom M-Pesa portal that it did NOT go through before marking it Failed to allow retry.`
+      : `Mark this unconfirmed payout for ${row.farmerName} (${formatCurrency(row.amount)}) as Failed so you can retry?`;
+
+    if (!window.confirm(warning)) return;
+
+    setResolvingId(row.id);
+
+    try {
+      const res = await paymentApi.markFailed(
+        row.id,
+        row.hasDarajaRef
+          ? 'Marked failed by staff after missing Safaricom callback.'
+          : 'Marked failed by staff (unconfirmed before Safaricom submission).'
+      );
+
+      toast.success(res.message || 'Payout marked as Failed.');
+      await Promise.all([loadPending(true), loadReleased(true)]);
+    } catch (err) {
+      toast.error(
+        err.response?.data?.message || 'Failed to update payout status.'
+      );
+    } finally {
+      setResolvingId(null);
     }
   };
 
@@ -496,7 +527,7 @@ const PaymentProcessing = () => {
         return (
           <Badge
             bg={
-              status === 'Released'
+              ['Paid', 'Released'].includes(status)
                 ? 'success'
                 : status === 'Processing'
                   ? 'info'
@@ -517,7 +548,7 @@ const PaymentProcessing = () => {
       key: 'actions',
       label: '',
       render: (_, row) =>
-        row.status === 'Released' ? (
+        ['Paid', 'Released'].includes(row.status) ? (
           <Button
             size="sm"
             variant="outline-secondary"
@@ -602,9 +633,16 @@ const PaymentProcessing = () => {
     {
       key: 'reference',
       label: 'Reference',
-      render: (value) =>
+      render: (value, row) =>
         value ? (
-          <code className="small">{value}</code>
+          <div>
+            <code className="small">{value}</code>
+            {row.receipt && (
+              <div className="small text-success">
+                Receipt: <code>{row.receipt}</code>
+              </div>
+            )}
+          </div>
         ) : (
           <span className="text-muted">—</span>
         ),
@@ -621,9 +659,9 @@ const PaymentProcessing = () => {
     {
       key: 'status',
       label: 'Status',
-      render: (value) => {
-        if (value === 'Pending') {
-          return (
+      render: (value, row) => {
+        const badge =
+          value === 'Pending' ? (
             <Badge
               bg="warning"
               text="dark"
@@ -641,11 +679,7 @@ const PaymentProcessing = () => {
               />
               Pending
             </Badge>
-          );
-        }
-
-        if (value === 'Processing') {
-          return (
+          ) : value === 'Processing' ? (
             <Badge bg="info" text="dark">
               <Spinner
                 animation="border"
@@ -659,41 +693,74 @@ const PaymentProcessing = () => {
               />
               Processing
             </Badge>
+          ) : value === 'Failed' ? (
+            <Badge bg="danger">Failed</Badge>
+          ) : value === 'Completed' ? (
+            <Badge bg="success">Completed</Badge>
+          ) : (
+            <Badge bg="secondary">
+              {value || 'Unknown'}
+            </Badge>
           );
-        }
-
-        if (value === 'Failed') {
-          return <Badge bg="danger">Failed</Badge>;
-        }
-
-        if (value === 'Completed') {
-          return <Badge bg="success">Completed</Badge>;
-        }
 
         return (
-          <Badge bg="secondary">
-            {value || 'Unknown'}
-          </Badge>
+          <div>
+            {badge}
+            {row.notes && ['Failed', 'Pending'].includes(value) && (
+              <div
+                className="small text-muted mt-1"
+                style={{ maxWidth: '240px', whiteSpace: 'normal' }}
+              >
+                {row.notes}
+              </div>
+            )}
+          </div>
         );
       },
     },
     {
       key: 'actions',
       label: '',
-      render: (_, row) =>
-        row.status === 'Completed' ? (
-          <Button
-            size="sm"
-            variant="outline-secondary"
-            onClick={() => {
-              setVoucherPayment(row);
-              setShowVoucher(true);
-            }}
-          >
-            <i className="bi bi-receipt me-1" />
-            Voucher
-          </Button>
-        ) : null,
+      render: (_, row) => {
+        if (row.status === 'Completed') {
+          return (
+            <Button
+              size="sm"
+              variant="outline-secondary"
+              onClick={() => {
+                setVoucherPayment(row);
+                setShowVoucher(true);
+              }}
+            >
+              <i className="bi bi-receipt me-1" />
+              Voucher
+            </Button>
+          );
+        }
+
+        if (row.status === 'Pending' && row.method === 'M-Pesa') {
+          const createdMs = Date.parse(row.createdAt || row.date || '');
+          const isStale =
+            !row.hasDarajaRef ||
+            (Number.isFinite(createdMs) &&
+              Date.now() - createdMs >= 10 * 60 * 1000);
+
+          if (!isStale) return null;
+
+          return (
+            <Button
+              size="sm"
+              variant="outline-danger"
+              onClick={() => handleMarkFailed(row)}
+              disabled={resolvingId === row.id}
+            >
+              {resolvingId === row.id ? 'Updating...' : 'Mark Failed'}
+            </Button>
+          );
+        }
+
+        return null;
+      },
     },
   ];
 

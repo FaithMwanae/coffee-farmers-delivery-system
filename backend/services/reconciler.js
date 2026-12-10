@@ -36,7 +36,40 @@ const getStkRequestTimestamp = (tx) => {
   return Number.isFinite(parsedFallback) ? parsedFallback : null;
 };
 
+/**
+ * Fail B2C payouts that never received an OriginatorConversationID from
+ * Safaricom within 5 minutes so farmers are not locked in Pending forever.
+ */
+export const reconcileStaleB2CPayouts = async () => {
+  try {
+    const result = await pool.query(
+      `UPDATE transactions
+       SET status = 'Failed',
+           notes = COALESCE(NULLIF(notes, ''), 'B2C request was not acknowledged by Safaricom. Please retry payout.'),
+           callback_processed_at = NOW()
+       WHERE type = 'Payment'
+         AND input_id IS NULL
+         AND payment_method = 'M-Pesa'
+         AND status = 'Pending'
+         AND originator_conversation_id IS NULL
+         AND COALESCE(released_at, date::timestamp) <= NOW() - INTERVAL '5 minutes'
+       RETURNING id`
+    );
+
+    if (result.rows.length > 0) {
+      console.log(
+        `[Reconciler] ❌ Marked ${result.rows.length} unsubmitted B2C payout(s) as Failed: ${result.rows
+          .map((r) => r.id)
+          .join(', ')}`
+      );
+    }
+  } catch (error) {
+    console.error('[Reconciler] B2C cleanup error:', error.message);
+  }
+};
+
 export const reconcilePendingStkTransactions = async () => {
+  await reconcileStaleB2CPayouts();
   console.log('[Reconciler] Checking pending STK transactions...');
 
   try {

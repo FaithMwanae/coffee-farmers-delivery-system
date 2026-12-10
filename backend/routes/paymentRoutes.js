@@ -16,6 +16,7 @@ import {
   bulkReleasePayments,
   getPendingApprovals,
   approvePayment,
+  markB2CPaymentFailed,
 } from '../controllers/paymentController.js';
 
 const router = express.Router();
@@ -116,5 +117,6 @@ router.post('/query/stk', stkQuery);
 router.get('/pending-approvals', getPendingApprovals);
 
 router.post('/:id/approve', approvePayment);
+router.post('/:id/mark-failed', markB2CPaymentFailed);
 
 export default router;

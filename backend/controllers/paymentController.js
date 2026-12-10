@@ -507,10 +507,14 @@ export const getReleasedPayments = async (req, res) => {
          t.farmer_id,
          t.amount,
          t.date,
+         t.released_at,
          t.payment_method,
          t.reference,
+         t.originator_conversation_id,
          t.status,
          t.mpesa_receipt,
+         t.mpesa_result_code,
+         t.notes,
          t.description,
          f.member_no,
          f.name AS farmer_name,
@@ -538,10 +542,14 @@ export const getReleasedPayments = async (req, res) => {
         phone: row.phone,
         amount: Number(row.amount),
         date: row.date,
+        createdAt: row.released_at || row.date,
         method: row.payment_method,
         reference: row.reference,
+        hasDarajaRef: Boolean(row.originator_conversation_id),
         status: row.status,
         receipt: row.mpesa_receipt,
+        resultCode: row.mpesa_result_code ?? null,
+        notes: row.notes || null,
         description: row.description,
         releasedBy: row.released_by_name,
         season: year,
@@ -1746,4 +1754,94 @@ export const approvePayment = async (req, res) => {
     success: false,
     message: 'Payment approval workflow has not been implemented yet.',
   });
+};
+
+// ============================================================
+// POST /api/payments/:id/mark-failed
+// RESOLVE STUCK PENDING B2C PAYOUT
+// ============================================================
+
+export const markB2CPaymentFailed = async (req, res) => {
+  const transactionId = Number(req.params.id);
+
+  if (!Number.isInteger(transactionId) || transactionId <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'A valid transaction ID is required.',
+    });
+  }
+
+  const reason =
+    String(req.body?.reason || '').trim() ||
+    'Marked failed by staff after missing Safaricom callback.';
+
+  const client = await pool.connect();
+  let txStarted = false;
+
+  try {
+    await client.query('BEGIN');
+    txStarted = true;
+
+    const txRes = await client.query(
+      `SELECT id, status, payment_method
+       FROM transactions
+       WHERE id = $1
+         AND type = 'Payment'
+         AND input_id IS NULL
+       LIMIT 1
+       FOR UPDATE`,
+      [transactionId]
+    );
+
+    if (txRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      txStarted = false;
+      return res.status(404).json({
+        success: false,
+        message: 'Payout transaction not found.',
+      });
+    }
+
+    const tx = txRes.rows[0];
+
+    if (tx.status !== 'Pending') {
+      await client.query('ROLLBACK');
+      txStarted = false;
+      return res.status(400).json({
+        success: false,
+        message: `Only Pending payouts can be marked failed. Current status: ${tx.status}.`,
+      });
+    }
+
+    await client.query(
+      `UPDATE transactions
+       SET status = 'Failed',
+           notes = $1,
+           callback_processed_at = NOW()
+       WHERE id = $2`,
+      [reason, transactionId]
+    );
+
+    await client.query('COMMIT');
+    txStarted = false;
+
+    return res.json({
+      success: true,
+      message: 'Pending payout marked as Failed. You can now retry payment.',
+    });
+  } catch (error) {
+    if (txStarted) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {}
+    }
+
+    console.error('Mark B2C payment failed error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to update payout status.',
+    });
+  } finally {
+    client.release();
+  }
 };
