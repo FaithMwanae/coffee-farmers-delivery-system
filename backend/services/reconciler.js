@@ -32,7 +32,8 @@ const getStkRequestTimestamp = (tx) => {
     }
   }
 
-  const fallback = tx.created_at || tx.date;
+  // FIXED: Removed tx.created_at. Using only tx.date since that is what exists in the DB.
+  const fallback = tx.date;
   const parsedFallback = fallback ? Date.parse(fallback) : NaN;
   return Number.isFinite(parsedFallback) ? parsedFallback : null;
 };
@@ -45,8 +46,9 @@ export const reconcilePendingStkTransactions = async () => {
 
   try {
     // Find all pending STK transactions with a checkout ID
+    // FIXED: Removed 'created_at' from the SELECT statement
     const result = await pool.query(
-      `SELECT id, input_id, checkout_request_id, amount, created_at, date
+      `SELECT id, input_id, checkout_request_id, amount, date
        FROM transactions
        WHERE status = 'Pending'
          AND payment_method = 'M-Pesa STK'
