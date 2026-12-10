@@ -45,5 +45,7 @@ desktop.ini
 .env.*.local
 **/.env
 
-# SQL dumps (may contain data)
+# SQL dumps (may contain data), while keeping core config SQL tracked
 *.sql
+!backend/config/schema.sql
+!backend/config/migrations.sql
