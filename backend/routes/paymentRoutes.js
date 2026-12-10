@@ -26,7 +26,7 @@ const router = express.Router();
 // Optional hardening via MPESA_CALLBACK_SECRET and MPESA_ALLOWED_IPS.
 // ============================================================
 
-const verifyMpesaCallback = (req, res, next) => {
+export const verifyMpesaCallback = (req, res, next) => {
   const secret = process.env.MPESA_CALLBACK_SECRET;
   if (secret) {
     const providedToken =

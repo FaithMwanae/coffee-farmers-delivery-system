@@ -26,13 +26,19 @@ const http = axios.create({
 // ENVIRONMENT VALIDATION
 // ============================================
 
+const createPreRequestError = (message) => {
+  const err = new Error(message);
+  err.isPreRequestError = true;
+  return err;
+};
+
 const requireEnv = (variables) => {
   const missing = variables.filter(
     (variable) => !process.env[variable]
   );
 
   if (missing.length > 0) {
-    throw new Error(
+    throw createPreRequestError(
       `Missing M-Pesa environment variables: ${missing.join(', ')}`
     );
   }
@@ -64,6 +70,7 @@ const handleDarajaError = (error, defaultMessage) => {
   enhancedError.status = error.response?.status;
   enhancedError.data = apiResponse || error.data;
   enhancedError.isDarajaRejection = Boolean(error.isDarajaRejection);
+  enhancedError.isPreRequestError = Boolean(error.isPreRequestError);
 
   return enhancedError;
 };
@@ -87,7 +94,7 @@ export const cleanPhoneNumber = (phone) => {
   }
 
   if (!/^254[17]\d{8}$/.test(cleanPhone)) {
-    throw new Error(
+    throw createPreRequestError(
       'Invalid Kenyan M-Pesa phone number. Use 07XXXXXXXX or 2547XXXXXXXX.'
     );
   }
@@ -107,7 +114,7 @@ export const validateAmount = (amount) => {
     !Number.isInteger(value) ||
     value <= 0
   ) {
-    throw new Error(
+    throw createPreRequestError(
       'Payment amount must be a positive whole number.'
     );
   }
@@ -219,6 +226,15 @@ export const generateTimestamp = () => {
 // 1. B2C - PAY FARMERS
 // ============================================
 
+const getAccessTokenBeforeRequest = async () => {
+  try {
+    return await getAccessToken();
+  } catch (error) {
+    error.isPreRequestError = true;
+    throw error;
+  }
+};
+
 export const initiateB2C = async ({
   phone,
   amount,
@@ -231,13 +247,22 @@ export const initiateB2C = async ({
     'MPESA_INITIATOR_NAME',
     'MPESA_SECURITY_CREDENTIAL',
     'MPESA_B2C_TIMEOUT_URL',
-    'MPESA_B2C_RESULT_URL',
   ]);
+
+  const b2cResultUrl =
+    process.env.MPESA_B2C_RESULT_URL ||
+    process.env.MPESA_B2C_CALLBACK_URL;
+
+  if (!b2cResultUrl) {
+    throw createPreRequestError(
+      'Missing M-Pesa environment variables: MPESA_B2C_RESULT_URL'
+    );
+  }
 
   const cleanPhone = cleanPhoneNumber(phone);
   const paymentAmount = validateAmount(amount);
 
-  const accessToken = await getAccessToken();
+  const accessToken = await getAccessTokenBeforeRequest();
 
   // ⭐ Generate a unique OriginatorConversationID if not provided
   const originatorId =
@@ -260,17 +285,14 @@ export const initiateB2C = async ({
 
     PartyB: cleanPhone,
 
-    Remarks:
-      remarks || 'Kaliluni Farmer Payment',
+    Remarks: String(remarks || 'Kaliluni Farmer Payment').slice(0, 100),
 
     QueueTimeOutURL:
       process.env.MPESA_B2C_TIMEOUT_URL,
 
-    ResultURL:
-      process.env.MPESA_B2C_RESULT_URL,
+    ResultURL: b2cResultUrl,
 
-    Occasion:
-      occasion || 'Coffee Payment',
+    Occasion: String(occasion || 'Coffee Payment').slice(0, 100),
   };
 
   try {
@@ -339,7 +361,7 @@ export const initiateStkPush = async ({
 
   const timestamp = generateTimestamp();
 
-  const accessToken = await getAccessToken();
+  const accessToken = await getAccessTokenBeforeRequest();
 
   const password = Buffer.from(
     `${shortcode}${process.env.MPESA_PASSKEY}${timestamp}`
@@ -506,13 +528,17 @@ export const getMpesaEnvironment = () => ({
   stkShortcode:
     process.env.MPESA_STK_SHORTCODE || '174379',
 
-  b2cConfigured: [
-    'MPESA_B2C_SHORTCODE',
-    'MPESA_INITIATOR_NAME',
-    'MPESA_SECURITY_CREDENTIAL',
-    'MPESA_B2C_TIMEOUT_URL',
-    'MPESA_B2C_RESULT_URL',
-  ].every((variable) => Boolean(process.env[variable])),
+  b2cConfigured:
+    [
+      'MPESA_B2C_SHORTCODE',
+      'MPESA_INITIATOR_NAME',
+      'MPESA_SECURITY_CREDENTIAL',
+      'MPESA_B2C_TIMEOUT_URL',
+    ].every((variable) => Boolean(process.env[variable])) &&
+    Boolean(
+      process.env.MPESA_B2C_RESULT_URL ||
+      process.env.MPESA_B2C_CALLBACK_URL
+    ),
 
   stkConfigured: [
     'MPESA_PASSKEY',

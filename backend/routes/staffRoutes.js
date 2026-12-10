@@ -24,8 +24,22 @@ import {
 import { authenticate } from '../middleware/auth.js';
 import { allowRoles } from '../middleware/roleCheck.js';
 import { auditLogger } from '../middleware/auditLogger.js';
+import { verifyMpesaCallback } from './paymentRoutes.js';
+import {
+  mpesaB2CCallback,
+  mpesaTimeout,
+  mpesaStkCallback,
+} from '../controllers/paymentController.js';
 
 const router = express.Router();
+
+// ============================================
+// PUBLIC SAFARICOM CALLBACK ALIASES
+// Keep BEFORE authentication middleware for legacy /api/staff/mpesa/* URLs.
+// ============================================
+router.post('/mpesa/callback', verifyMpesaCallback, mpesaStkCallback);
+router.post('/mpesa/b2c/callback', verifyMpesaCallback, mpesaB2CCallback);
+router.post('/mpesa/b2c/timeout', verifyMpesaCallback, mpesaTimeout);
 
 // ============================================
 // AUTHENTICATION AND AUTHORIZATION

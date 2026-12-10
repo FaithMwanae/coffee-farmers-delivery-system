@@ -344,7 +344,7 @@ const processCoffeePayout = async ({
       error.response?.data || error.data || error.message
     );
 
-    if (error.response || error.isDarajaRejection) {
+    if (error.response || error.isDarajaRejection || error.isPreRequestError) {
       await pool.query(
         `UPDATE transactions
          SET status = 'Failed',
@@ -362,7 +362,9 @@ const processCoffeePayout = async ({
       return {
         success: false,
         transactionId: transaction.id,
-        error: 'Safaricom rejected the B2C request.',
+        error: error.isPreRequestError
+          ? error.message
+          : 'Safaricom rejected the B2C request.',
         details: error.response?.data || error.data || error.message,
       };
     }
@@ -886,10 +888,10 @@ export const collectViaStk = async (req, res) => {
       stkAccepted = true;
 
     } catch (stkError) {
-      // Only an explicit HTTP/Daraja rejection allows resetting
-      // the reservation. Network errors are ambiguous.
+      // Explicit HTTP/Daraja rejection or pre-request validation/auth errors
+      // guarantee no STK push reached Safaricom, so the reservation can be reset.
       const isRejected = Boolean(
-        stkError.response || stkError.isDarajaRejection
+        stkError.response || stkError.isDarajaRejection || stkError.isPreRequestError
       );
 
       if (isRejected) {
@@ -1001,7 +1003,8 @@ export const collectViaStk = async (req, res) => {
       reservationMade &&
       !stkAccepted &&
       !error.response &&
-      !error.isDarajaRejection
+      !error.isDarajaRejection &&
+      !error.isPreRequestError
     ) {
       console.warn(
         `STK outcome uncertain for input ${inputId}. Keeping Processing status.`
@@ -1017,14 +1020,18 @@ export const collectViaStk = async (req, res) => {
       return;
     }
 
-    const isRejected = Boolean(error.response || error.isDarajaRejection);
+    const isRejected = Boolean(
+      error.response || error.isDarajaRejection || error.isPreRequestError
+    );
 
     return res.status(isRejected ? 400 : 202).json({
       success: false,
       status: isRejected ? 'Rejected' : 'Processing',
-      message: isRejected
-        ? 'Safaricom rejected the STK request.'
-        : 'STK request outcome is uncertain. Check the transaction before retrying.',
+      message: error.isPreRequestError
+        ? error.message
+        : isRejected
+          ? 'Safaricom rejected the STK request.'
+          : 'STK request outcome is uncertain. Check the transaction before retrying.',
       details: error.response?.data || error.data || error.message,
     });
 
@@ -1057,6 +1064,7 @@ export const mpesaB2CCallback = async (req, res) => {
       ResultCode,
       ResultDesc,
       ResultParameters,
+      TransactionID,
     } = result;
 
     if (!OriginatorConversationID) {
@@ -1065,12 +1073,26 @@ export const mpesaB2CCallback = async (req, res) => {
       });
     }
 
-    const parameters = ResultParameters?.ResultParameter || [];
+    const rawParams = ResultParameters?.ResultParameter;
+    const parameters = Array.isArray(rawParams)
+      ? rawParams
+      : rawParams
+        ? [rawParams]
+        : [];
+
+    const parsedResultCode =
+      ResultCode !== undefined &&
+      ResultCode !== null &&
+      String(ResultCode).trim() !== ''
+        ? Number(ResultCode)
+        : NaN;
+    const successful = parsedResultCode === 0;
 
     const receipt =
       parameters.find(
         (item) => item.Key === 'TransactionReceipt'
-      )?.Value || null;
+      )?.Value ||
+      (successful ? TransactionID || null : null);
 
     const callbackAmount = parameters.find(
       (item) => item.Key === 'TransactionAmount'
@@ -1087,11 +1109,12 @@ export const mpesaB2CCallback = async (req, res) => {
          AND (
            originator_conversation_id = $1
            OR reference = $1
+           OR ($2::text IS NOT NULL AND conversation_id = $2)
          )
        ORDER BY id DESC
        LIMIT 1
        FOR UPDATE`,
-      [OriginatorConversationID]
+      [OriginatorConversationID, ConversationID || null]
     );
 
     if (txRes.rows.length === 0) {
@@ -1113,7 +1136,6 @@ export const mpesaB2CCallback = async (req, res) => {
     const transaction = txRes.rows[0];
 
     if (!['Completed', 'Failed'].includes(transaction.status)) {
-      const successful = Number(ResultCode) === 0;
       const amountMismatch =
         successful &&
         callbackAmount != null &&
@@ -1138,7 +1160,7 @@ export const mpesaB2CCallback = async (req, res) => {
             OriginatorConversationID,
             ConversationID || null,
             receipt,
-            Number(ResultCode),
+            Number.isFinite(parsedResultCode) ? parsedResultCode : null,
             `Callback amount mismatch (expected ${transaction.amount}, got ${callbackAmount}). Manual reconciliation required.`,
             transaction.id,
           ]
@@ -1160,7 +1182,7 @@ export const mpesaB2CCallback = async (req, res) => {
             OriginatorConversationID,
             ConversationID || null,
             receipt,
-            Number(ResultCode),
+            Number.isFinite(parsedResultCode) ? parsedResultCode : null,
             ResultDesc || null,
             transaction.id,
           ]
@@ -1223,12 +1245,23 @@ export const mpesaStkCallback = async (req, res) => {
     console.log('[STK Callback] ResultCode:', cb.ResultCode);
 
     const { CheckoutRequestID, ResultCode, ResultDesc, CallbackMetadata } = cb;
-    const items = CallbackMetadata?.Item || [];
+    const rawItems = CallbackMetadata?.Item;
+    const items = Array.isArray(rawItems)
+      ? rawItems
+      : rawItems
+        ? [rawItems]
+        : [];
     const getValue = (name) => items.find((i) => i.Name === name)?.Value;
 
     const receipt = getValue('MpesaReceiptNumber');
     const paidAmount = getValue('Amount');
-    const successful = Number(ResultCode) === 0;
+    const parsedResultCode =
+      ResultCode !== undefined &&
+      ResultCode !== null &&
+      String(ResultCode).trim() !== ''
+        ? Number(ResultCode)
+        : NaN;
+    const successful = parsedResultCode === 0;
 
     await client.query('BEGIN');
     transactionStarted = true;
@@ -1262,7 +1295,7 @@ export const mpesaStkCallback = async (req, res) => {
                  mpesa_result_code = $2,
                  callback_processed_at = NOW()
              WHERE id = $3`,
-            [receipt, Number(ResultCode), transaction.id]
+            [receipt, Number.isFinite(parsedResultCode) ? parsedResultCode : null, transaction.id]
           );
         }
       } else {
@@ -1288,7 +1321,7 @@ export const mpesaStkCallback = async (req, res) => {
              WHERE id = $4`,
             [
               receipt || null,
-              Number(ResultCode),
+              Number.isFinite(parsedResultCode) ? parsedResultCode : null,
               `STK callback amount mismatch (expected ${transaction.amount}, got ${paidAmount}). Manual reconciliation required.`,
               transaction.id,
             ]
@@ -1305,8 +1338,8 @@ export const mpesaStkCallback = async (req, res) => {
             [
               successful ? 'Completed' : 'Failed',
               receipt || null,
-              Number.isFinite(Number(ResultCode))
-                ? Number(ResultCode)
+              Number.isFinite(parsedResultCode)
+                ? parsedResultCode
                 : null,
               ResultDesc || null,
               transaction.id,
