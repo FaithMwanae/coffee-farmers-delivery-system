@@ -1,4 +1,8 @@
 import pool from '../config/pool.js';
+import {
+  getCooperativeRates,
+  calculateFarmerPayable,
+} from '../utils/paymentCalculations.js';
 
 // ============================================
 // GET /api/staff/dashboard
@@ -452,11 +456,7 @@ export const recordTransaction = async (req, res) => {
 // ============================================
 export const getPaymentSchedule = async (req, res) => {
   try {
-    const settingsRes = await pool.query(
-      'SELECT rate_per_kg FROM settings LIMIT 1'
-    );
-
-    const rate = Number(settingsRes.rows[0]?.rate_per_kg || 80);
+    const rates = await getCooperativeRates(pool);
     const currentYear = new Date().getFullYear();
 
     const result = await pool.query(
@@ -468,6 +468,11 @@ export const getPaymentSchedule = async (req, res) => {
         f.total_delivered,
         COALESCE(SUM(CASE WHEN t.type = 'Advance' AND t.status = 'Completed' THEN t.amount END), 0) AS advances,
         COALESCE(SUM(CASE WHEN t.type = 'Deduction' AND t.status = 'Completed' THEN t.amount END), 0) AS deductions,
+        COALESCE(SUM(
+          CASE WHEN t.type = 'Deduction' AND t.status = 'Completed'
+                    AND (t.description ILIKE '%coop%' OR t.description ILIKE '%society fee%' OR t.description ILIKE '%annual fee%')
+               THEN t.amount END
+        ), 0) AS manual_coop_fee,
         COALESCE(SUM(CASE WHEN t.type = 'Payment' AND t.status = 'Completed' AND t.input_id IS NULL THEN t.amount END), 0) AS payments,
         COALESCE(SUM(
           CASE WHEN t.type = 'Payment' AND t.status = 'Completed'
@@ -483,12 +488,15 @@ export const getPaymentSchedule = async (req, res) => {
     );
 
     const schedule = result.rows.map((row) => {
-      const gross = Number(row.total_delivered) * rate;
-      const advances = Number(row.advances);
-      const deductions = Number(row.deductions);
-      const payments = Number(row.payments);
       const paidThisYear = Number(row.paid_this_year);
-      const net = gross - advances - deductions - payments;
+      const payable = calculateFarmerPayable({
+        totalDelivered: row.total_delivered,
+        advances: row.advances,
+        manualDeductions: row.deductions,
+        manualCoopFee: row.manual_coop_fee,
+        payments: row.payments,
+        ...rates,
+      });
 
       return {
         id: row.id,
@@ -497,12 +505,15 @@ export const getPaymentSchedule = async (req, res) => {
         farmerName: row.farmer_name,
         phone: row.phone,
         totalWeight: Number(row.total_delivered),
-        rate,
-        gross,
-        advances,
-        deductions,
-        payments,
-        net,
+        rate: rates.ratePerKg,
+        gross: payable.gross,
+        advances: payable.advances,
+        manualDeductions: payable.manualDeductions,
+        cooperativeFee: payable.cooperativeFee,
+        loanInterest: payable.loanInterest,
+        deductions: payable.deductions,
+        payments: payable.payments,
+        net: payable.net,
         status: paidThisYear > 0 ? 'Released' : 'Pending',
         season: currentYear,
       };
@@ -717,6 +728,7 @@ export const getPaymentsGrouped = async (req, res) => {
   try {
     const groupBy = req.query.groupBy === 'method' ? 'method' : 'bank';
     const currentYear = new Date().getFullYear();
+    const rates = await getCooperativeRates(pool);
 
     const result = await pool.query(
       `SELECT
@@ -730,9 +742,13 @@ export const getPaymentsGrouped = async (req, res) => {
         f.bank_branch,
         f.preferred_payment_method,
         f.total_delivered,
-        (SELECT rate_per_kg FROM settings LIMIT 1) AS rate,
         COALESCE(SUM(CASE WHEN t.type = 'Advance' AND t.status = 'Completed' THEN t.amount END), 0) AS advances,
         COALESCE(SUM(CASE WHEN t.type = 'Deduction' AND t.status = 'Completed' THEN t.amount END), 0) AS deductions,
+        COALESCE(SUM(
+          CASE WHEN t.type = 'Deduction' AND t.status = 'Completed'
+                    AND (t.description ILIKE '%coop%' OR t.description ILIKE '%society fee%' OR t.description ILIKE '%annual fee%')
+               THEN t.amount END
+        ), 0) AS manual_coop_fee,
         COALESCE(SUM(CASE WHEN t.type = 'Payment' AND t.status = 'Completed' AND t.input_id IS NULL THEN t.amount END), 0) AS payments,
         COALESCE(SUM(
           CASE WHEN t.type = 'Payment' AND t.status = 'Completed'
@@ -750,14 +766,17 @@ export const getPaymentsGrouped = async (req, res) => {
     const groups = {};
 
     result.rows.forEach((row) => {
-      const gross = Number(row.total_delivered) * Number(row.rate || 80);
-      const advances = Number(row.advances);
-      const deductions = Number(row.deductions);
-      const payments = Number(row.payments);
-      const net = gross - advances - deductions - payments;
+      const payable = calculateFarmerPayable({
+        totalDelivered: row.total_delivered,
+        advances: row.advances,
+        manualDeductions: row.deductions,
+        manualCoopFee: row.manual_coop_fee,
+        payments: row.payments,
+        ...rates,
+      });
       const paidThisYear = Number(row.paid_this_year);
 
-      if (net <= 0 || paidThisYear > 0) return;
+      if (payable.net <= 0 || paidThisYear > 0) return;
 
       const key =
         groupBy === 'bank'
@@ -783,13 +802,15 @@ export const getPaymentsGrouped = async (req, res) => {
         bankBranch: row.bank_branch,
         preferredPaymentMethod: row.preferred_payment_method,
         totalWeight: Number(row.total_delivered),
-        gross,
-        advances,
-        deductions,
-        net,
+        gross: payable.gross,
+        advances: payable.advances,
+        deductions: payable.deductions,
+        cooperativeFee: payable.cooperativeFee,
+        loanInterest: payable.loanInterest,
+        net: payable.net,
       });
 
-      groups[key].totalAmount += net;
+      groups[key].totalAmount += payable.net;
     });
 
     res.json(Object.values(groups));

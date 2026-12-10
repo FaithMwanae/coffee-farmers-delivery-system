@@ -1,5 +1,9 @@
 
 import pool from '../config/pool.js';
+import {
+  getCooperativeRates,
+  calculateFarmerPayable,
+} from '../utils/paymentCalculations.js';
 
 // ============================================
 // HELPER FUNCTIONS
@@ -59,7 +63,19 @@ export const getDashboard = async (req, res) => {
       `SELECT
         COALESCE(SUM(CASE WHEN type = 'Advance' AND status = 'Completed' THEN amount END), 0) AS advances,
         COALESCE(SUM(CASE WHEN type = 'Payment' AND status = 'Completed' AND input_id IS NULL THEN amount END), 0) AS payments,
-        COALESCE(SUM(CASE WHEN type = 'Deduction' AND status = 'Completed' THEN amount END), 0) AS deductions
+        COALESCE(SUM(CASE WHEN type = 'Deduction' AND status = 'Completed' THEN amount END), 0) AS deductions,
+        COALESCE(SUM(
+          CASE
+            WHEN type = 'Deduction'
+              AND status = 'Completed'
+              AND (
+                description ILIKE '%coop%'
+                OR description ILIKE '%society fee%'
+                OR description ILIKE '%annual fee%'
+              )
+            THEN amount ELSE 0
+          END
+        ), 0) AS manual_coop_fee
        FROM transactions
        WHERE farmer_id = $1`,
       [farmer.id]
@@ -71,15 +87,10 @@ export const getDashboard = async (req, res) => {
        LIMIT 3`
     );
 
-    const { advances, payments, deductions } = txResult.rows[0];
+    const { advances, payments, deductions, manual_coop_fee } = txResult.rows[0];
 
     const totalDelivered = Number(farmer.total_delivered || 0);
-
-    const settingsRes = await pool.query(
-      'SELECT rate_per_kg FROM settings LIMIT 1'
-    );
-
-    const rate = Number(settingsRes.rows[0]?.rate_per_kg || 80);
+    const rates = await getCooperativeRates(pool);
 
     const mappedDeliveries = deliveries.rows.map((d) => ({
       ...d,
@@ -87,20 +98,24 @@ export const getDashboard = async (req, res) => {
       weight: Number(d.weight),
     }));
 
-    const gross = totalDelivered * rate;
-
-    const pendingPayment =
-      gross -
-      Number(advances) -
-      Number(deductions) -
-      Number(payments);
+    const payable = calculateFarmerPayable({
+      totalDelivered,
+      advances,
+      manualDeductions: deductions,
+      manualCoopFee: manual_coop_fee,
+      payments,
+      ...rates,
+    });
 
     res.json({
       season: '2026',
       totalDeliveries: totalDelivered,
-      pendingPayment: Math.max(0, pendingPayment),
-      advancesTaken: Number(advances),
-      totalPaid: Number(payments),
+      pendingPayment: payable.net,
+      advancesTaken: payable.advances,
+      totalPaid: payable.payments,
+      cooperativeFee: payable.cooperativeFee,
+      loanInterest: payable.loanInterest,
+      totalDeductions: payable.deductions,
       recentDeliveries: mappedDeliveries,
       announcements: announcements.rows,
       smsOptIn: farmer.sms_opt_in === true,

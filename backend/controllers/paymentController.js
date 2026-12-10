@@ -4,18 +4,14 @@ import {
   initiateStkPush,
   queryStkPush,
 } from '../services/mpesaService.js';
+import {
+  getCooperativeRates,
+  calculateFarmerPayable,
+} from '../utils/paymentCalculations.js';
 
 // ============================================================
 // SHARED HELPERS
 // ============================================================
-
-const getRatePerKg = async (db = pool) => {
-  const result = await db.query(
-    'SELECT rate_per_kg FROM settings LIMIT 1'
-  );
-
-  return Number(result.rows[0]?.rate_per_kg || 80);
-};
 
 const validAmount = (amount) =>
   Number.isFinite(Number(amount)) &&
@@ -43,7 +39,7 @@ const validPaymentMethod = (method) =>
 const makePaymentReference = (prefix = 'PAY') =>
   `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
-const getFarmerNetPayable = async (db, farmerId, rate) => {
+const getFarmerNetPayable = async (db, farmerId, rates) => {
   const result = await db.query(
     `SELECT
        f.id,
@@ -64,6 +60,19 @@ const getFarmerNetPayable = async (db, farmerId, rate) => {
            THEN t.amount ELSE 0
          END
        ), 0) AS deductions,
+
+       COALESCE(SUM(
+         CASE
+           WHEN t.type = 'Deduction'
+             AND t.status = 'Completed'
+             AND (
+               t.description ILIKE '%coop%'
+               OR t.description ILIKE '%society fee%'
+               OR t.description ILIKE '%annual fee%'
+             )
+           THEN t.amount ELSE 0
+         END
+       ), 0) AS manual_coop_fee,
 
        COALESCE(SUM(
          CASE
@@ -92,19 +101,18 @@ const getFarmerNetPayable = async (db, farmerId, rate) => {
   }
 
   const row = result.rows[0];
-
-  const gross = Number(row.total_delivered) * rate;
-  const advances = Number(row.advances);
-  const deductions = Number(row.deductions);
-  const payments = Number(row.payments);
+  const payable = calculateFarmerPayable({
+    totalDelivered: row.total_delivered,
+    advances: row.advances,
+    manualDeductions: row.deductions,
+    manualCoopFee: row.manual_coop_fee,
+    payments: row.payments,
+    ...rates,
+  });
 
   return {
-    gross,
-    advances,
-    deductions,
-    payments,
+    ...payable,
     pendingPayments: Number(row.pending_payments),
-    net: gross - advances - deductions - payments,
   };
 };
 
@@ -170,12 +178,12 @@ const processCoffeePayout = async ({
       };
     }
 
-    const rate = await getRatePerKg(client);
+    const rates = await getCooperativeRates(client);
 
     const payable = await getFarmerNetPayable(
       client,
       farmerId,
-      rate
+      rates
     );
 
     if (!payable || payable.net <= 0) {
@@ -398,7 +406,7 @@ const processCoffeePayout = async ({
 
 export const getPaymentSchedule = async (req, res) => {
   try {
-    const rate = await getRatePerKg();
+    const rates = await getCooperativeRates(pool);
     const currentYear = new Date().getFullYear();
 
     const result = await pool.query(
@@ -428,6 +436,19 @@ export const getPaymentSchedule = async (req, res) => {
 
          COALESCE(SUM(
            CASE
+             WHEN t.type = 'Deduction'
+               AND t.status = 'Completed'
+               AND (
+                 t.description ILIKE '%coop%'
+                 OR t.description ILIKE '%society fee%'
+                 OR t.description ILIKE '%annual fee%'
+               )
+             THEN t.amount ELSE 0
+           END
+         ), 0) AS manual_coop_fee,
+
+         COALESCE(SUM(
+           CASE
              WHEN t.type = 'Payment'
                AND t.status = 'Completed'
                AND t.input_id IS NULL
@@ -448,13 +469,15 @@ export const getPaymentSchedule = async (req, res) => {
     );
 
     const schedule = result.rows.map((row) => {
-      const gross = Number(row.total_delivered) * rate;
-      const advances = Number(row.advances);
-      const deductions = Number(row.deductions);
-      const payments = Number(row.payments);
       const pendingPayments = Number(row.pending_payments);
-
-      const net = gross - advances - deductions - payments;
+      const payable = calculateFarmerPayable({
+        totalDelivered: row.total_delivered,
+        advances: row.advances,
+        manualDeductions: row.deductions,
+        manualCoopFee: row.manual_coop_fee,
+        payments: row.payments,
+        ...rates,
+      });
 
       return {
         id: row.id,
@@ -464,17 +487,20 @@ export const getPaymentSchedule = async (req, res) => {
         phone: row.phone,
         mpesaNumber: row.mpesa_number,
         totalWeight: Number(row.total_delivered),
-        rate,
-        gross,
-        advances,
-        deductions,
-        payments,
-        net: Math.max(0, net),
+        rate: rates.ratePerKg,
+        gross: payable.gross,
+        advances: payable.advances,
+        manualDeductions: payable.manualDeductions,
+        cooperativeFee: payable.cooperativeFee,
+        loanInterest: payable.loanInterest,
+        deductions: payable.deductions,
+        payments: payable.payments,
+        net: payable.net,
         pendingPayments,
         status:
           pendingPayments > 0
             ? 'Processing'
-            : net > 0
+            : payable.net > 0
               ? 'Pending'
               : 'Paid',
         season: currentYear,

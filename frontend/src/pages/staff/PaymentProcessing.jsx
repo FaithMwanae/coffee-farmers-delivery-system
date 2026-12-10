@@ -505,10 +505,29 @@ const PaymentProcessing = () => {
     {
       key: 'deductions',
       label: 'Deductions',
-      render: (value) => (
-        <span className="num text-danger">
-          − {formatCurrency(value)}
-        </span>
+      render: (value, row) => (
+        <div>
+          <span className="num text-danger">
+            − {formatCurrency(value)}
+          </span>
+          {(Number(row.cooperativeFee) > 0 || Number(row.loanInterest) > 0) && (
+            <div className="text-muted" style={{ fontSize: '0.7rem' }}>
+              {[
+                Number(row.manualDeductions) > 0
+                  ? `Inputs: ${formatCurrency(row.manualDeductions)}`
+                  : null,
+                Number(row.cooperativeFee) > 0
+                  ? `Fee: ${formatCurrency(row.cooperativeFee)}`
+                  : null,
+                Number(row.loanInterest) > 0
+                  ? `Int: ${formatCurrency(row.loanInterest)}`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </div>
+          )}
+        </div>
       ),
     },
     {
