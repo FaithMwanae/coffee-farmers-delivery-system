@@ -13,10 +13,9 @@ import {
 const RECONCILE_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const STK_NOT_FOUND_EXPIRY_MS = 15 * 60 * 1000; // 15 minutes
 
-/**
- * Derive when the current STK attempt was initiated so transient
- * "does not exist yet" responses can be distinguished from expired requests.
- */
+// Helper to pause execution (prevents Safaricom Spike Arrest 429 errors)
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const getStkRequestTimestamp = (tx) => {
   const match = String(tx.checkout_request_id || '').match(
     /^ws_CO_(\d{2})(\d{2})(\d{4})(\d{2})(\d{2})(\d{2})/
@@ -32,21 +31,15 @@ const getStkRequestTimestamp = (tx) => {
     }
   }
 
-  // FIXED: Removed tx.created_at. Using only tx.date since that is what exists in the DB.
   const fallback = tx.date;
   const parsedFallback = fallback ? Date.parse(fallback) : NaN;
   return Number.isFinite(parsedFallback) ? parsedFallback : null;
 };
 
-/**
- * Find all STK transactions stuck in Pending and query Safaricom.
- */
 export const reconcilePendingStkTransactions = async () => {
   console.log('[Reconciler] Checking pending STK transactions...');
 
   try {
-    // Find all pending STK transactions with a checkout ID
-    // FIXED: Removed 'created_at' from the SELECT statement
     const result = await pool.query(
       `SELECT id, input_id, checkout_request_id, amount, date
        FROM transactions
@@ -56,7 +49,7 @@ export const reconcilePendingStkTransactions = async () => {
          AND checkout_request_id IS NOT NULL
          AND date >= NOW() - INTERVAL '2 days'
        ORDER BY id ASC
-       LIMIT 20`
+       LIMIT 10` // Reduced limit to be safer
     );
 
     if (result.rows.length === 0) {
@@ -68,6 +61,9 @@ export const reconcilePendingStkTransactions = async () => {
 
     for (const tx of result.rows) {
       try {
+        // Pause for 2 seconds before each Safaricom request to avoid 429 Rate Limiting
+        await sleep(2000); 
+
         const daraja = await queryStkPush(tx.checkout_request_id);
         const resultCode = String(daraja.ResultCode ?? '');
         const resultDesc = daraja.ResultDesc || '';
@@ -89,14 +85,20 @@ export const reconcilePendingStkTransactions = async () => {
           continue;
         }
 
-        // Still processing (e.g., 500.001.1001, 500.002.1001, or no ResultCode yet).
-        // Leave it alone; the next run will try again.
         console.log(`[Reconciler] ⏳ Tx ${tx.id} still pending (${resultCode || errorCode || 'no code'})`);
 
       } catch (err) {
+        const statusCode = err.response?.status;
         const darajaError = err.response?.data || err.data || {};
         const errCode = String(darajaError.errorCode || '');
         const errMessage = String(darajaError.errorMessage || err.message || '');
+
+        // Handle Safaricom Rate Limiting (HTTP 429)
+        if (statusCode === 429) {
+          console.log(`[Reconciler] ⚠️ Safaricom Rate Limit hit (429). Delaying next request.`);
+          await sleep(10000); // Wait 10 seconds before trying the next transaction
+          continue;
+        }
 
         if (errCode === '500.001.1001') {
           const requestTimeMs = getStkRequestTimestamp(tx);
@@ -119,7 +121,6 @@ export const reconcilePendingStkTransactions = async () => {
           continue;
         }
 
-        // Other 500 errors from Safaricom mean "busy" — do not mark as failed
         if (errCode.startsWith('500.') || err.code === 'ECONNRESET') {
           console.log(`[Reconciler] ⏳ Safaricom busy for Tx ${tx.id}, will retry next run.`);
         } else {
@@ -132,21 +133,15 @@ export const reconcilePendingStkTransactions = async () => {
   }
 };
 
-/**
- * Start the background reconciliation loop.
- * Call this once when the server boots.
- */
 export const startReconciler = () => {
   console.log(`[Reconciler] ✅ Started (interval: ${RECONCILE_INTERVAL_MS / 1000}s)`);
 
-  // Run once at startup (after 30s to let DB warm up)
   setTimeout(() => {
     reconcilePendingStkTransactions().catch((err) =>
       console.error('[Reconciler] Startup run failed:', err.message)
     );
   }, 30 * 1000);
 
-  // Then run every 5 minutes
   setInterval(() => {
     reconcilePendingStkTransactions().catch((err) =>
       console.error('[Reconciler] Scheduled run failed:', err.message)
