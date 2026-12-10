@@ -657,6 +657,10 @@ export const getChartData = async (req, res) => {
     res.json({
       labels: weeklyIntake.rows.map((r) => r.label),
       values: weeklyIntake.rows.map((r) => Number(r.weight)),
+      weeklyIntake: weeklyIntake.rows.map((r) => ({
+        week: r.label,
+        weight: Number(r.weight),
+      })),
       topFarmers: topFarmers.rows.map((r) => ({
         name: r.name,
         weight: Number(r.weight),

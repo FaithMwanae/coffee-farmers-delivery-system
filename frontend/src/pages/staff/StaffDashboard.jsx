@@ -54,10 +54,16 @@ const StaffDashboard = () => {
 
   if (error) return <Alert variant="danger">{error}</Alert>;
 
-  const intakeChartData = (charts?.weeklyIntake || []).map((w) => ({
-    month: w.week,
-    weight: w.weight,
-  }));
+  const intakeChartData =
+    Array.isArray(charts?.weeklyIntake) && charts.weeklyIntake.length > 0
+      ? charts.weeklyIntake.map((w) => ({
+          month: w.week,
+          weight: Number(w.weight || 0),
+        }))
+      : (charts?.labels || []).map((label, idx) => ({
+          month: label,
+          weight: Number(charts?.values?.[idx] || 0),
+        }));
 
   const firstName = (user?.name || 'Staff').split(' ')[0];
 
