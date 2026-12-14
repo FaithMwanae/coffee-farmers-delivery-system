@@ -1,6 +1,7 @@
 import pool from '../config/pool.js';
 import {
   initiateB2C,
+  initiateB2CTest,
   initiateStkPush,
   queryStkPush,
 } from '../services/mpesaService.js';
@@ -1869,5 +1870,110 @@ export const markB2CPaymentFailed = async (req, res) => {
     });
   } finally {
     client.release();
+  }
+};
+// ============================================================
+// POST /api/payments/test/b2c
+// SANDBOX B2C TEST — DOES NOT CREATE A FARMER PAYMENT
+// ============================================================
+
+export const testB2CPayment = async (req, res) => {
+  // Never allow this test endpoint to run in production.
+  if (String(process.env.MPESA_ENV || '').toLowerCase() !== 'sandbox') {
+    return res.status(403).json({
+      success: false,
+      message: 'B2C test payments are only allowed in sandbox mode.',
+    });
+  }
+
+  // Require an explicit test-mode switch.
+  if (String(process.env.MPESA_B2C_TEST_MODE).toLowerCase() !== 'true') {
+    return res.status(403).json({
+      success: false,
+      message: 'B2C sandbox test mode is disabled.',
+    });
+  }
+
+  const amount = Number(req.body?.amount ?? 10);
+
+  if (!validAmount(amount)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Enter a valid whole-number test amount.',
+    });
+  }
+
+  // Keep sandbox test amounts small.
+  if (amount > 1000) {
+    return res.status(400).json({
+      success: false,
+      message: 'Sandbox test amount cannot exceed KES 1,000.',
+    });
+  }
+
+  const testReference = makePaymentReference('B2C-TEST');
+
+  try {
+    console.log('[B2C SANDBOX TEST] Starting test:', {
+      reference: testReference,
+      amount,
+      initiatedBy: req.user?.id || null,
+    });
+
+    const darajaResponse = await initiateB2CTest({
+      amount,
+      remarks: 'KaliluniFCS B2C sandbox test',
+      occasion: 'Sandbox Test',
+      conversationId: testReference,
+    });
+
+    console.log('[B2C SANDBOX TEST] Daraja response received:', {
+      reference: testReference,
+      conversationId: darajaResponse?.ConversationID || null,
+      originatorConversationId:
+        darajaResponse?.OriginatorConversationID || null,
+      responseCode: darajaResponse?.ResponseCode ?? null,
+      responseDescription:
+        darajaResponse?.ResponseDescription || null,
+    });
+
+    return res.status(200).json({
+      success: true,
+      test: true,
+      environment: 'sandbox',
+      status: 'Submitted',
+      message:
+        'B2C sandbox request submitted. This does not confirm that a payment was completed.',
+      reference: testReference,
+      amount,
+      darajaResponse,
+      farmerPaymentCreated: false,
+    });
+  } catch (error) {
+    const isRejected = Boolean(
+      error.response ||
+      error.isDarajaRejection ||
+      error.isPreRequestError
+    );
+
+    console.error('[B2C SANDBOX TEST] Request failed:', {
+      reference: testReference,
+      message: error.message,
+      response: error.response?.data || error.data || null,
+    });
+
+    return res.status(isRejected ? 400 : 202).json({
+      success: false,
+      test: true,
+      environment: 'sandbox',
+      status: isRejected ? 'Rejected' : 'Uncertain',
+      message: isRejected
+        ? 'Daraja rejected the B2C sandbox test request.'
+        : 'The B2C test outcome is uncertain. Check Daraja before retrying.',
+      reference: testReference,
+      amount,
+      details: error.response?.data || error.data || error.message,
+      farmerPaymentCreated: false,
+    });
   }
 };

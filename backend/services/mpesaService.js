@@ -7,7 +7,9 @@ import crypto from 'crypto';
 // ============================================
 
 const MPESA_ENV =
-  String(process.env.MPESA_ENV || 'sandbox').trim().toLowerCase();
+  String(process.env.MPESA_ENV || 'sandbox')
+    .trim()
+    .toLowerCase();
 
 const BASE_URL =
   MPESA_ENV === 'production'
@@ -34,7 +36,8 @@ const createPreRequestError = (message) => {
 
 const requireEnv = (variables) => {
   const missing = variables.filter(
-    (variable) => !String(process.env[variable] || '').trim()
+    (variable) =>
+      !String(process.env[variable] || '').trim()
   );
 
   if (missing.length > 0) {
@@ -257,15 +260,16 @@ const getAccessTokenBeforeRequest = async () => {
 };
 
 // ============================================
-// 1. B2C - PAY FARMERS
+// SHARED B2C REQUEST
 // ============================================
 
-export const initiateB2C = async ({
-  phone,
+const sendB2CRequest = async ({
+  recipient,
   amount,
   remarks,
   occasion,
   conversationId,
+  testMode = false,
 }) => {
   requireEnv([
     'MPESA_B2C_SHORTCODE',
@@ -280,7 +284,7 @@ export const initiateB2C = async ({
 
   if (!b2cResultUrl) {
     throw createPreRequestError(
-      'Missing M-Pesa environment variables: MPESA_B2C_RESULT_URL'
+      'Missing MPESA_B2C_RESULT_URL.'
     );
   }
 
@@ -292,12 +296,17 @@ export const initiateB2C = async ({
     process.env.MPESA_INITIATOR_NAME
   ).trim();
 
-  const cleanPhone = cleanPhoneNumber(phone);
   const paymentAmount = validateAmount(amount);
 
   if (!/^\d+$/.test(partyA)) {
     throw createPreRequestError(
       'MPESA_B2C_SHORTCODE must contain only digits.'
+    );
+  }
+
+  if (!/^\d{5,15}$/.test(String(recipient))) {
+    throw createPreRequestError(
+      'The B2C recipient must contain 5 to 15 digits.'
     );
   }
 
@@ -321,7 +330,7 @@ export const initiateB2C = async ({
 
     PartyA: partyA,
 
-    PartyB: cleanPhone,
+    PartyB: String(recipient),
 
     Remarks: String(
       remarks || 'Kaliluni Farmer Payment'
@@ -338,22 +347,20 @@ export const initiateB2C = async ({
   };
 
   try {
-    // ========================================
-    // B2C DIAGNOSTICS
-    // ========================================
-
     console.log('[B2C REQUEST DIAGNOSTICS]', {
       environment: MPESA_ENV,
+      testMode,
       baseURL: BASE_URL,
       endpoint: '/mpesa/b2c/v1/paymentrequest',
 
       partyA: payload.PartyA,
       partyALength: payload.PartyA.length,
 
-      partyB: maskPhoneNumber(payload.PartyB),
+      partyB: testMode
+        ? '[SANDBOX TEST RECIPIENT]'
+        : maskPhoneNumber(recipient),
 
       initiatorName: payload.InitiatorName,
-
       amount: payload.Amount,
       commandID: payload.CommandID,
 
@@ -368,10 +375,6 @@ export const initiateB2C = async ({
       ),
     });
 
-    // ========================================
-    // SEND B2C REQUEST
-    // ========================================
-
     const response = await http.post(
       '/mpesa/b2c/v1/paymentrequest',
       payload,
@@ -383,7 +386,9 @@ export const initiateB2C = async ({
     );
 
     console.log('[B2C RESPONSE]', {
+      testMode,
       responseCode: response.data?.ResponseCode,
+
       conversationID: response.data?.ConversationID,
 
       originatorConversationID:
@@ -413,13 +418,84 @@ export const initiateB2C = async ({
   } catch (error) {
     throw handleDarajaError(
       error,
-      'Unable to initiate farmer M-Pesa payment.'
+      'Unable to initiate B2C payment.'
     );
   }
 };
 
 // ============================================
-// 2. STK PUSH - FARM INPUT PAYMENTS
+// 1. NORMAL B2C - PAY ACTUAL FARMERS
+// ============================================
+
+export const initiateB2C = async ({
+  phone,
+  amount,
+  remarks,
+  occasion,
+  conversationId,
+}) => {
+  const farmerPhone = cleanPhoneNumber(phone);
+
+  return sendB2CRequest({
+    recipient: farmerPhone,
+    amount,
+    remarks,
+    occasion,
+    conversationId,
+    testMode: false,
+  });
+};
+
+// ============================================
+// 2. B2C SANDBOX TEST
+// ============================================
+
+export const initiateB2CTest = async ({
+  amount,
+  remarks,
+  occasion,
+}) => {
+  if (MPESA_ENV !== 'sandbox') {
+    throw createPreRequestError(
+      'B2C test payments are only allowed in the sandbox environment.'
+    );
+  }
+
+  if (
+    String(process.env.MPESA_B2C_TEST_MODE || '')
+      .trim()
+      .toLowerCase() !== 'true'
+  ) {
+    throw createPreRequestError(
+      'B2C test mode is disabled.'
+    );
+  }
+
+  requireEnv(['MPESA_B2C_TEST_RECIPIENT']);
+
+  const testRecipient = String(
+    process.env.MPESA_B2C_TEST_RECIPIENT
+  ).trim();
+
+  if (!/^\d{5,15}$/.test(testRecipient)) {
+    throw createPreRequestError(
+      'MPESA_B2C_TEST_RECIPIENT must contain 5 to 15 digits.'
+    );
+  }
+
+  return sendB2CRequest({
+    recipient: testRecipient,
+    amount,
+    remarks: remarks || 'Kaliluni B2C Sandbox Test',
+    occasion: occasion || 'Sandbox Integration Test',
+    conversationId:
+      `TEST-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+    testMode: true,
+  });
+};
+
+// ============================================
+// 3. STK PUSH - FARM INPUT PAYMENTS
 // ============================================
 
 export const initiateStkPush = async ({
@@ -536,7 +612,7 @@ export const initiateStkPush = async ({
 };
 
 // ============================================
-// 3. STK QUERY - CHECK EXISTING PAYMENT STATUS
+// 4. STK QUERY - CHECK EXISTING PAYMENT STATUS
 // ============================================
 
 export const queryStkPush = async (checkoutRequestId) => {
@@ -603,7 +679,7 @@ export const queryStkPush = async (checkoutRequestId) => {
 };
 
 // ============================================
-// 4. GENERATE INTERNAL PAYMENT REFERENCE
+// 5. GENERATE INTERNAL PAYMENT REFERENCE
 // ============================================
 
 export const generatePaymentReference = (prefix = 'PAY') => {
@@ -611,7 +687,7 @@ export const generatePaymentReference = (prefix = 'PAY') => {
 };
 
 // ============================================
-// 5. CHECK MPESA CONFIGURATION
+// 6. CHECK MPESA CONFIGURATION
 // ============================================
 
 export const getMpesaEnvironment = () => ({
@@ -632,25 +708,35 @@ export const getMpesaEnvironment = () => ({
       'MPESA_INITIATOR_NAME',
       'MPESA_SECURITY_CREDENTIAL',
       'MPESA_B2C_TIMEOUT_URL',
-    ].every((variable) => Boolean(
-      String(process.env[variable] || '').trim()
-    )) &&
+    ].every((variable) =>
+      Boolean(String(process.env[variable] || '').trim())
+    ) &&
     Boolean(
       process.env.MPESA_B2C_RESULT_URL ||
       process.env.MPESA_B2C_CALLBACK_URL
     ),
 
+  b2cTestModeEnabled:
+    MPESA_ENV === 'sandbox' &&
+    String(process.env.MPESA_B2C_TEST_MODE || '')
+      .trim()
+      .toLowerCase() === 'true',
+
+  b2cTestRecipientConfigured: Boolean(
+    process.env.MPESA_B2C_TEST_RECIPIENT
+  ),
+
   stkConfigured: [
     'MPESA_PASSKEY',
     'MPESA_CALLBACK_URL',
-  ].every((variable) => Boolean(
-    String(process.env[variable] || '').trim()
-  )),
+  ].every((variable) =>
+    Boolean(String(process.env[variable] || '').trim())
+  ),
 
   credentialsConfigured: [
     'MPESA_CONSUMER_KEY',
     'MPESA_CONSUMER_SECRET',
-  ].every((variable) => Boolean(
-    String(process.env[variable] || '').trim()
-  )),
+  ].every((variable) =>
+    Boolean(String(process.env[variable] || '').trim())
+  ),
 });
