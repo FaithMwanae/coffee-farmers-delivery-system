@@ -49,10 +49,19 @@ export const paymentApi = {
     return data;
   },
 
-  // ⭐ NEW: Query the live status of an STK payment
   queryStkPayment: async (transactionId) => {
     const { data } = await client.post('/payments/query/stk', {
       transactionId,
+    });
+    return data;
+  },
+
+  // ============================================
+  // SANDBOX B2C TEST (NO FARMER PAYMENT RECORD)
+  // ============================================
+  testB2C: async (amount = 10) => {
+    const { data } = await client.post('/payments/test/b2c', {
+      amount,
     });
     return data;
   },
