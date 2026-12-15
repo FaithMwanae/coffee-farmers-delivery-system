@@ -16,7 +16,9 @@ const BASE_URL =
     : 'https://sandbox.safaricom.co.ke';
 
 const SANDBOX_B2C_TEST_MSISDN =
-  String(process.env.MPESA_B2C_TEST_RECIPIENT || '254708374149').trim();
+  String(
+    process.env.MPESA_B2C_TEST_RECIPIENT || '254708374149'
+  ).trim();
 
 const B2C_ENDPOINT = '/mpesa/b2c/v3/paymentrequest';
 
@@ -164,6 +166,26 @@ export const validateAmount = (amount) => {
 };
 
 // ============================================
+// SHORT ORIGINATOR CONVERSATION ID
+// ============================================
+
+/**
+ * Daraja requires OriginatorConversationID to stay under 20 chars.
+ * Example output: B2C123456789123 (15 chars)
+ */
+const makeShortOriginatorId = (prefix = 'B2C') => {
+  const cleanPrefix =
+    String(prefix || 'B2C')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 4) || 'B2C';
+
+  const timePart = Date.now().toString().slice(-8);
+  const randomPart = Math.floor(Math.random() * 900 + 100);
+
+  return `${cleanPrefix}${timePart}${randomPart}`.slice(0, 20);
+};
+
+// ============================================
 // GENERATE OAUTH ACCESS TOKEN (WITH CACHE)
 // ============================================
 
@@ -215,7 +237,8 @@ export const getAccessToken = async () => {
       cachedToken = response.data.access_token;
 
       tokenExpiresAt =
-        Date.now() + Math.max(expiresInSec - 60, 30) * 1000;
+        Date.now() +
+        Math.max(expiresInSec - 60, 30) * 1000;
 
       return cachedToken;
 
@@ -315,8 +338,19 @@ const sendB2CRequest = async ({
   ).trim();
 
   const initiatorName = String(
-    process.env.MPESA_INITIATOR_NAME
+    process.env.MPESA_INITIATOR_NAME || ''
   ).trim();
+
+  // Strip any accidental spaces/newlines from Base64 credential.
+  const securityCredential = String(
+    process.env.MPESA_SECURITY_CREDENTIAL || ''
+  ).replace(/\s+/g, '');
+
+  if (!securityCredential) {
+    throw createPreRequestError(
+      'MPESA_SECURITY_CREDENTIAL is empty after sanitization.'
+    );
+  }
 
   const paymentAmount = validateAmount(amount);
 
@@ -329,7 +363,7 @@ const sendB2CRequest = async ({
   const resolvedRecipient =
     MPESA_ENV === 'sandbox'
       ? resolveB2CRecipient(recipient)
-      : String(recipient).trim();
+      : cleanPhoneNumber(recipient);
 
   if (!/^\d{5,15}$/.test(resolvedRecipient)) {
     throw createPreRequestError(
@@ -339,15 +373,17 @@ const sendB2CRequest = async ({
 
   const accessToken = await getAccessTokenBeforeRequest();
 
-  const originatorId =
+  const originatorId = String(
     conversationId ||
-    `B2C-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+      makeShortOriginatorId(testMode ? 'TST' : 'B2C')
+  )
+    .replace(/[^A-Za-z0-9]/g, '')
+    .slice(0, 20);
 
   const payload = {
     OriginatorConversationID: originatorId,
     InitiatorName: initiatorName,
-    SecurityCredential:
-      process.env.MPESA_SECURITY_CREDENTIAL,
+    SecurityCredential: securityCredential,
     CommandID: 'BusinessPayment',
     Amount: paymentAmount,
     PartyA: partyA,
@@ -358,7 +394,8 @@ const sendB2CRequest = async ({
     QueueTimeOutURL:
       process.env.MPESA_B2C_TIMEOUT_URL,
     ResultURL: b2cResultUrl,
-    Occasion: String(
+    // Safaricom documentation uses "Occassion" (double s).
+    Occassion: String(
       occasion || 'Coffee Payment'
     ).slice(0, 100),
   };
@@ -380,11 +417,16 @@ const sendB2CRequest = async ({
       commandID: payload.CommandID,
       originatorConversationID:
         payload.OriginatorConversationID,
+      originatorLength:
+        payload.OriginatorConversationID.length,
       resultURLConfigured: Boolean(payload.ResultURL),
-      timeoutURLConfigured: Boolean(payload.QueueTimeOutURL),
-      securityCredentialConfigured: Boolean(
-        payload.SecurityCredential
+      timeoutURLConfigured: Boolean(
+        payload.QueueTimeOutURL
       ),
+      securityCredentialConfigured:
+        Boolean(payload.SecurityCredential),
+      securityCredentialLength:
+        payload.SecurityCredential.length,
     });
 
     const response = await http.post(
@@ -413,7 +455,7 @@ const sendB2CRequest = async ({
     ) {
       const rejectionError = new Error(
         response.data.ResponseDescription ||
-        'Safaricom rejected the B2C request.'
+          'Safaricom rejected the B2C request.'
       );
 
       rejectionError.isDarajaRejection = true;
@@ -463,6 +505,7 @@ export const initiateB2CTest = async ({
   amount,
   remarks,
   occasion,
+  conversationId,
 }) => {
   if (MPESA_ENV !== 'sandbox') {
     throw createPreRequestError(
@@ -480,7 +523,11 @@ export const initiateB2CTest = async ({
     );
   }
 
-  requireEnv(['MPESA_B2C_TEST_RECIPIENT']);
+  if (!/^\d{5,15}$/.test(SANDBOX_B2C_TEST_MSISDN)) {
+    throw createPreRequestError(
+      'MPESA_B2C_TEST_RECIPIENT must contain 5 to 15 digits.'
+    );
+  }
 
   return sendB2CRequest({
     recipient: SANDBOX_B2C_TEST_MSISDN,
@@ -488,7 +535,7 @@ export const initiateB2CTest = async ({
     remarks: remarks || 'Kaliluni B2C Sandbox Test',
     occasion: occasion || 'Sandbox Integration Test',
     conversationId:
-      `TEST-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      conversationId || makeShortOriginatorId('TST'),
     testMode: true,
   });
 };
@@ -575,7 +622,7 @@ export const initiateStkPush = async ({
     ) {
       const rejectionError = new Error(
         response.data.ResponseDescription ||
-        'Safaricom rejected the STK request.'
+          'Safaricom rejected the STK request.'
       );
 
       rejectionError.isDarajaRejection = true;
@@ -672,7 +719,7 @@ export const queryStkPush = async (checkoutRequestId) => {
 // ============================================
 
 export const generatePaymentReference = (prefix = 'PAY') => {
-  return `${prefix}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+  return makeShortOriginatorId(prefix);
 };
 
 // ============================================
@@ -700,7 +747,7 @@ export const getMpesaEnvironment = () => ({
     ) &&
     Boolean(
       process.env.MPESA_B2C_RESULT_URL ||
-      process.env.MPESA_B2C_CALLBACK_URL
+        process.env.MPESA_B2C_CALLBACK_URL
     ),
   b2cTestModeEnabled:
     MPESA_ENV === 'sandbox' &&

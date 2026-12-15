@@ -47,8 +47,19 @@ const ALLOWED_PAYMENT_METHODS = [
 const validPaymentMethod = (method) =>
   ALLOWED_PAYMENT_METHODS.includes(normalizeMethod(method));
 
-const makePaymentReference = (prefix = 'PAY') =>
-  `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+/**
+ * Safaricom OriginatorConversationID must stay short (< 20 chars).
+ * Example output: PAY3316433277123 (16 chars).
+ */
+const makePaymentReference = (prefix = 'PAY') => {
+  const cleanPrefix =
+    String(prefix || 'PAY')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 5) || 'PAY';
+  const timePart = Date.now().toString().slice(-8);
+  const randomPart = Math.floor(Math.random() * 900 + 100);
+  return `${cleanPrefix}${timePart}${randomPart}`;
+};
 
 const getFarmerNetPayable = async (db, farmerId, rates) => {
   const result = await db.query(
@@ -154,8 +165,7 @@ const processCoffeePayout = async ({
   let transaction;
   let farmer;
 
-  // Always generate a fresh reference for M-Pesa B2C so
-  // OriginatorConversationID is never reused (avoids 500.002.1001).
+  // Always generate a short fresh reference for M-Pesa B2C.
   const internalReference = mpesa
     ? makePaymentReference('PAY')
     : reference || makePaymentReference('PAY');
@@ -1952,7 +1962,7 @@ export const testB2CPayment = async (req, res) => {
     });
   }
 
-  const testReference = makePaymentReference('B2C-TEST');
+  const testReference = makePaymentReference('B2CT');
 
   try {
     console.log('[B2C SANDBOX TEST] Starting test:', {
