@@ -1,4 +1,3 @@
-
 import axios from 'axios';
 import crypto from 'crypto';
 
@@ -15,6 +14,11 @@ const BASE_URL =
   MPESA_ENV === 'production'
     ? 'https://api.safaricom.co.ke'
     : 'https://sandbox.safaricom.co.ke';
+
+const SANDBOX_B2C_TEST_MSISDN =
+  String(process.env.MPESA_B2C_TEST_RECIPIENT || '254708374149').trim();
+
+const B2C_ENDPOINT = '/mpesa/b2c/v3/paymentrequest';
 
 const http = axios.create({
   baseURL: BASE_URL,
@@ -105,6 +109,24 @@ export const cleanPhoneNumber = (phone) => {
   }
 
   return cleanPhone;
+};
+
+// ============================================
+// RESOLVE B2C RECIPIENT
+// ============================================
+
+const resolveB2CRecipient = (phone) => {
+  if (MPESA_ENV === 'sandbox') {
+    if (!/^\d{5,15}$/.test(SANDBOX_B2C_TEST_MSISDN)) {
+      throw createPreRequestError(
+        'MPESA_B2C_TEST_RECIPIENT must contain 5 to 15 digits.'
+      );
+    }
+
+    return SANDBOX_B2C_TEST_MSISDN;
+  }
+
+  return cleanPhoneNumber(phone);
 };
 
 // ============================================
@@ -304,7 +326,12 @@ const sendB2CRequest = async ({
     );
   }
 
-  if (!/^\d{5,15}$/.test(String(recipient))) {
+  const resolvedRecipient =
+    MPESA_ENV === 'sandbox'
+      ? resolveB2CRecipient(recipient)
+      : String(recipient).trim();
+
+  if (!/^\d{5,15}$/.test(resolvedRecipient)) {
     throw createPreRequestError(
       'The B2C recipient must contain 5 to 15 digits.'
     );
@@ -318,29 +345,19 @@ const sendB2CRequest = async ({
 
   const payload = {
     OriginatorConversationID: originatorId,
-
     InitiatorName: initiatorName,
-
     SecurityCredential:
       process.env.MPESA_SECURITY_CREDENTIAL,
-
     CommandID: 'BusinessPayment',
-
     Amount: paymentAmount,
-
     PartyA: partyA,
-
-    PartyB: String(recipient),
-
+    PartyB: resolvedRecipient,
     Remarks: String(
       remarks || 'Kaliluni Farmer Payment'
     ).slice(0, 100),
-
     QueueTimeOutURL:
       process.env.MPESA_B2C_TIMEOUT_URL,
-
     ResultURL: b2cResultUrl,
-
     Occasion: String(
       occasion || 'Coffee Payment'
     ).slice(0, 100),
@@ -351,32 +368,27 @@ const sendB2CRequest = async ({
       environment: MPESA_ENV,
       testMode,
       baseURL: BASE_URL,
-      endpoint: '/mpesa/b2c/v1/paymentrequest',
-
+      endpoint: B2C_ENDPOINT,
       partyA: payload.PartyA,
       partyALength: payload.PartyA.length,
-
-      partyB: testMode
-        ? '[SANDBOX TEST RECIPIENT]'
-        : maskPhoneNumber(recipient),
-
+      partyB:
+        MPESA_ENV === 'sandbox'
+          ? payload.PartyB
+          : maskPhoneNumber(payload.PartyB),
       initiatorName: payload.InitiatorName,
       amount: payload.Amount,
       commandID: payload.CommandID,
-
       originatorConversationID:
         payload.OriginatorConversationID,
-
       resultURLConfigured: Boolean(payload.ResultURL),
       timeoutURLConfigured: Boolean(payload.QueueTimeOutURL),
-
       securityCredentialConfigured: Boolean(
         payload.SecurityCredential
       ),
     });
 
     const response = await http.post(
-      '/mpesa/b2c/v1/paymentrequest',
+      B2C_ENDPOINT,
       payload,
       {
         headers: {
@@ -388,12 +400,9 @@ const sendB2CRequest = async ({
     console.log('[B2C RESPONSE]', {
       testMode,
       responseCode: response.data?.ResponseCode,
-
       conversationID: response.data?.ConversationID,
-
       originatorConversationID:
         response.data?.OriginatorConversationID,
-
       responseDescription:
         response.data?.ResponseDescription,
     });
@@ -434,10 +443,10 @@ export const initiateB2C = async ({
   occasion,
   conversationId,
 }) => {
-  const farmerPhone = cleanPhoneNumber(phone);
+  const recipient = resolveB2CRecipient(phone);
 
   return sendB2CRequest({
-    recipient: farmerPhone,
+    recipient,
     amount,
     remarks,
     occasion,
@@ -473,18 +482,8 @@ export const initiateB2CTest = async ({
 
   requireEnv(['MPESA_B2C_TEST_RECIPIENT']);
 
-  const testRecipient = String(
-    process.env.MPESA_B2C_TEST_RECIPIENT
-  ).trim();
-
-  if (!/^\d{5,15}$/.test(testRecipient)) {
-    throw createPreRequestError(
-      'MPESA_B2C_TEST_RECIPIENT must contain 5 to 15 digits.'
-    );
-  }
-
   return sendB2CRequest({
-    recipient: testRecipient,
+    recipient: SANDBOX_B2C_TEST_MSISDN,
     amount,
     remarks: remarks || 'Kaliluni B2C Sandbox Test',
     occasion: occasion || 'Sandbox Integration Test',
@@ -527,22 +526,15 @@ export const initiateStkPush = async ({
     BusinessShortCode: shortcode,
     Password: password,
     Timestamp: timestamp,
-
     TransactionType: 'CustomerPayBillOnline',
-
     Amount: paymentAmount,
-
     PartyA: cleanPhone,
     PartyB: shortcode,
-
     PhoneNumber: cleanPhone,
-
     CallBackURL: process.env.MPESA_CALLBACK_URL,
-
     AccountReference: String(
       accountReference || 'KFCS INPUT'
     ).slice(0, 12),
-
     TransactionDesc: String(
       description || 'Kaliluni Farm Inputs Payment'
     ).slice(0, 13),
@@ -569,13 +561,10 @@ export const initiateStkPush = async ({
 
     console.log('[STK PUSH RESPONSE]', {
       responseCode: response.data?.ResponseCode,
-
       checkoutRequestID:
         response.data?.CheckoutRequestID,
-
       merchantRequestID:
         response.data?.MerchantRequestID,
-
       customerMessage:
         response.data?.CustomerMessage,
     });
@@ -692,16 +681,14 @@ export const generatePaymentReference = (prefix = 'PAY') => {
 
 export const getMpesaEnvironment = () => ({
   environment: MPESA_ENV,
-
   baseUrl: BASE_URL,
-
+  b2cEndpoint: B2C_ENDPOINT,
+  sandboxB2CTestRecipient: SANDBOX_B2C_TEST_MSISDN,
   stkShortcode:
     process.env.MPESA_STK_SHORTCODE || '174379',
-
   b2cShortcodeConfigured: Boolean(
     process.env.MPESA_B2C_SHORTCODE
   ),
-
   b2cConfigured:
     [
       'MPESA_B2C_SHORTCODE',
@@ -715,24 +702,20 @@ export const getMpesaEnvironment = () => ({
       process.env.MPESA_B2C_RESULT_URL ||
       process.env.MPESA_B2C_CALLBACK_URL
     ),
-
   b2cTestModeEnabled:
     MPESA_ENV === 'sandbox' &&
     String(process.env.MPESA_B2C_TEST_MODE || '')
       .trim()
       .toLowerCase() === 'true',
-
   b2cTestRecipientConfigured: Boolean(
     process.env.MPESA_B2C_TEST_RECIPIENT
   ),
-
   stkConfigured: [
     'MPESA_PASSKEY',
     'MPESA_CALLBACK_URL',
   ].every((variable) =>
     Boolean(String(process.env[variable] || '').trim())
   ),
-
   credentialsConfigured: [
     'MPESA_CONSUMER_KEY',
     'MPESA_CONSUMER_SECRET',

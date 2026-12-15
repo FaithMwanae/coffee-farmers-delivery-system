@@ -14,13 +14,23 @@ import {
 // SHARED HELPERS
 // ============================================================
 
-const validAmount = (amount) =>
-  Number.isFinite(Number(amount)) &&
-  Number(amount) > 0 &&
-  Number.isInteger(Number(amount));
+const MIN_B2C_AMOUNT = 1;
+const MAX_B2C_AMOUNT = 250000;
 
-const getFarmerPhone = (farmer) =>
-  farmer.mpesa_number || farmer.phone || null;
+const validAmount = (amount) => {
+  const value = Number(amount);
+  return (
+    Number.isFinite(value) &&
+    Number.isInteger(value) &&
+    value >= MIN_B2C_AMOUNT &&
+    value <= MAX_B2C_AMOUNT
+  );
+};
+
+const getFarmerPhone = (farmer) => {
+  const value = farmer?.mpesa_number || farmer?.phone || null;
+  return value ? String(value).trim() : null;
+};
 
 const normalizeMethod = (method) =>
   String(method || '').trim().toLowerCase();
@@ -143,14 +153,16 @@ const processCoffeePayout = async ({
 
   let transaction;
   let farmer;
-  // FIX: internalReference must live at function scope because B2C is
-  // initiated AFTER the first try/finally block (after client.release()).
-  const internalReference = reference || makePaymentReference('PAY');
+
+  // Always generate a fresh reference for M-Pesa B2C so
+  // OriginatorConversationID is never reused (avoids 500.002.1001).
+  const internalReference = mpesa
+    ? makePaymentReference('PAY')
+    : reference || makePaymentReference('PAY');
 
   try {
     await client.query('BEGIN');
 
-    // Lock farmer to prevent simultaneous payout requests.
     const farmerResult = await client.query(
       `SELECT id, name, phone, mpesa_number
        FROM farmers
@@ -161,7 +173,6 @@ const processCoffeePayout = async ({
 
     if (farmerResult.rows.length === 0) {
       await client.query('ROLLBACK');
-
       return {
         success: false,
         error: 'Farmer not found.',
@@ -172,7 +183,6 @@ const processCoffeePayout = async ({
 
     if (mpesa && !getFarmerPhone(farmer)) {
       await client.query('ROLLBACK');
-
       return {
         success: false,
         error: 'Farmer has no phone number on file.',
@@ -189,7 +199,6 @@ const processCoffeePayout = async ({
 
     if (!payable || payable.net <= 0) {
       await client.query('ROLLBACK');
-
       return {
         success: false,
         error: 'No outstanding payment is available.',
@@ -198,7 +207,6 @@ const processCoffeePayout = async ({
 
     if (payable.pendingPayments > 0) {
       await client.query('ROLLBACK');
-
       return {
         success: false,
         error: 'This farmer already has a payment awaiting confirmation.',
@@ -209,14 +217,14 @@ const processCoffeePayout = async ({
 
     if (!validAmount(amount)) {
       await client.query('ROLLBACK');
-
       return {
         success: false,
-        error: 'Invalid payment amount.',
+        error: mpesa
+          ? `Payment amount must be a whole number between KES ${MIN_B2C_AMOUNT} and KES ${MAX_B2C_AMOUNT}.`
+          : 'Invalid payment amount.',
       };
     }
 
-    // Reserve payment before contacting Safaricom.
     const txResult = await client.query(
       `INSERT INTO transactions
        (
@@ -250,9 +258,7 @@ const processCoffeePayout = async ({
     try {
       await client.query('ROLLBACK');
     } catch {}
-
     throw error;
-
   } finally {
     client.release();
   }
@@ -287,9 +293,6 @@ const processCoffeePayout = async ({
       amount: Number(transaction.amount),
       remarks: `Coffee payment for ${farmer.name}`,
       occasion: 'KFCS Payout',
-      // Pass the transaction reference so each payout gets a unique
-      // OriginatorConversationID. Prevents Safaricom from rejecting
-      // with "Duplicate OriginatorConversationID".
       conversationId: internalReference,
     });
 
@@ -353,7 +356,11 @@ const processCoffeePayout = async ({
       error.response?.data || error.data || error.message
     );
 
-    if (error.response || error.isDarajaRejection || error.isPreRequestError) {
+    if (
+      error.response ||
+      error.isDarajaRejection ||
+      error.isPreRequestError
+    ) {
       await pool.query(
         `UPDATE transactions
          SET status = 'Failed',
@@ -374,7 +381,8 @@ const processCoffeePayout = async ({
         error: error.isPreRequestError
           ? error.message
           : 'Safaricom rejected the B2C request.',
-        details: error.response?.data || error.data || error.message,
+        details:
+          error.response?.data || error.data || error.message,
       };
     }
 
@@ -512,7 +520,6 @@ export const getPaymentSchedule = async (req, res) => {
 
   } catch (error) {
     console.error('Payment schedule error:', error);
-
     return res.status(500).json({
       message: 'Server error loading payment schedule.',
     });
@@ -585,7 +592,6 @@ export const getReleasedPayments = async (req, res) => {
 
   } catch (error) {
     console.error('Released payments error:', error);
-
     return res.status(500).json({
       message: 'Server error loading released payments.',
     });
@@ -798,7 +804,6 @@ export const collectViaStk = async (req, res) => {
 
     if (inputRes.rows.length === 0) {
       await client.query('ROLLBACK');
-
       return res.status(404).json({
         message: 'Input not found for this farmer.',
       });
@@ -808,7 +813,6 @@ export const collectViaStk = async (req, res) => {
 
     if (input.upfront_payment_method !== 'M-Pesa STK') {
       await client.query('ROLLBACK');
-
       return res.status(400).json({
         message: 'This input is not configured for M-Pesa STK payment.',
       });
@@ -816,7 +820,6 @@ export const collectViaStk = async (req, res) => {
 
     if (!['Pending', 'Failed'].includes(input.upfront_payment_status)) {
       await client.query('ROLLBACK');
-
       return res.status(400).json({
         message: `Payment cannot be initiated. Current status: ${input.upfront_payment_status}.`,
       });
@@ -827,7 +830,6 @@ export const collectViaStk = async (req, res) => {
       input.mpesa_checkout_id
     ) {
       await client.query('ROLLBACK');
-
       return res.status(409).json({
         message: 'An STK request has already been sent for this input.',
         checkoutRequestId: input.mpesa_checkout_id,
@@ -835,12 +837,10 @@ export const collectViaStk = async (req, res) => {
     }
 
     const previousInputStatus = input.upfront_payment_status;
-
     const amount = Math.round(Number(input.upfront_amount));
 
     if (!validAmount(amount)) {
       await client.query('ROLLBACK');
-
       return res.status(400).json({
         message: 'Invalid upfront payment amount.',
       });
@@ -850,7 +850,6 @@ export const collectViaStk = async (req, res) => {
 
     if (!phone) {
       await client.query('ROLLBACK');
-
       return res.status(400).json({
         message: 'Farmer has no phone number on file.',
       });
@@ -872,7 +871,6 @@ export const collectViaStk = async (req, res) => {
 
     if (transactionRes.rows.length === 0) {
       await client.query('ROLLBACK');
-
       return res.status(404).json({
         message: 'Pending input payment transaction not found.',
       });
@@ -881,7 +879,6 @@ export const collectViaStk = async (req, res) => {
     const transactionId = transactionRes.rows[0].id;
     const previousTxStatus = transactionRes.rows[0].status;
 
-    // Reset failed retry state and reserve the input before sending the STK request.
     if (previousTxStatus === 'Failed' || previousInputStatus === 'Failed') {
       await client.query(
         `UPDATE transactions
@@ -907,7 +904,6 @@ export const collectViaStk = async (req, res) => {
     await client.query('COMMIT');
     reservationMade = true;
 
-    // Send the STK request.
     let stkResponse;
 
     try {
@@ -919,14 +915,13 @@ export const collectViaStk = async (req, res) => {
           description || `Input payment for ${input.farmer_name}`,
       });
 
-      // Safaricom returned a successful HTTP response.
       stkAccepted = true;
 
     } catch (stkError) {
-      // Explicit HTTP/Daraja rejection or pre-request validation/auth errors
-      // guarantee no STK push reached Safaricom, so the reservation can be reset.
       const isRejected = Boolean(
-        stkError.response || stkError.isDarajaRejection || stkError.isPreRequestError
+        stkError.response ||
+          stkError.isDarajaRejection ||
+          stkError.isPreRequestError
       );
 
       if (isRejected) {
@@ -948,7 +943,9 @@ export const collectViaStk = async (req, res) => {
           [
             previousTxStatus,
             `Safaricom rejected STK request: ${JSON.stringify(
-              stkError.response?.data || stkError.data || stkError.message
+              stkError.response?.data ||
+                stkError.data ||
+                stkError.message
             )}`,
             transactionId,
           ]
@@ -971,8 +968,6 @@ export const collectViaStk = async (req, res) => {
     const checkoutRequestId = stkResponse?.CheckoutRequestID;
 
     if (!checkoutRequestId) {
-      // Safaricom responded but did not provide the ID.
-      // Keep Processing to prevent duplicate requests.
       await pool.query(
         `UPDATE transactions
          SET notes = $1
@@ -986,12 +981,12 @@ export const collectViaStk = async (req, res) => {
       return res.status(202).json({
         success: true,
         status: 'Processing',
-        message: 'STK response requires manual reconciliation. Do not retry yet.',
+        message:
+          'STK response requires manual reconciliation. Do not retry yet.',
         transactionId,
       });
     }
 
-    // Save the CheckoutRequestID.
     await client.query('BEGIN');
 
     await client.query(
@@ -1021,7 +1016,8 @@ export const collectViaStk = async (req, res) => {
 
     return res.json({
       success: true,
-      message: 'STK Push sent successfully. Ask the farmer to enter their M-Pesa PIN.',
+      message:
+        'STK Push sent successfully. Ask the farmer to enter their M-Pesa PIN.',
       checkoutRequestId,
       transactionId,
       amount,
@@ -1033,7 +1029,6 @@ export const collectViaStk = async (req, res) => {
       await client.query('ROLLBACK');
     } catch {}
 
-    // Never reset after an accepted or ambiguous STK request.
     if (
       reservationMade &&
       !stkAccepted &&
@@ -1056,7 +1051,9 @@ export const collectViaStk = async (req, res) => {
     }
 
     const isRejected = Boolean(
-      error.response || error.isDarajaRejection || error.isPreRequestError
+      error.response ||
+        error.isDarajaRejection ||
+        error.isPreRequestError
     );
 
     return res.status(isRejected ? 400 : 202).json({
@@ -1081,7 +1078,6 @@ export const collectViaStk = async (req, res) => {
 
 export const mpesaB2CCallback = async (req, res) => {
   const client = await pool.connect();
-
   let transactionStarted = false;
 
   try {
@@ -1164,7 +1160,8 @@ export const mpesaB2CCallback = async (req, res) => {
 
       return res.json({
         ResultCode: 0,
-        ResultDesc: 'Callback received. Transaction requires reconciliation.',
+        ResultDesc:
+          'Callback received. Transaction requires reconciliation.',
       });
     }
 
@@ -1175,7 +1172,9 @@ export const mpesaB2CCallback = async (req, res) => {
         successful &&
         callbackAmount != null &&
         Number.isFinite(Number(callbackAmount)) &&
-        Math.abs(Number(callbackAmount) - Number(transaction.amount)) > 1;
+        Math.abs(
+          Number(callbackAmount) - Number(transaction.amount)
+        ) > 1;
 
       if (amountMismatch) {
         console.warn(
@@ -1195,7 +1194,9 @@ export const mpesaB2CCallback = async (req, res) => {
             OriginatorConversationID,
             ConversationID || null,
             receipt,
-            Number.isFinite(parsedResultCode) ? parsedResultCode : null,
+            Number.isFinite(parsedResultCode)
+              ? parsedResultCode
+              : null,
             `Callback amount mismatch (expected ${transaction.amount}, got ${callbackAmount}). Manual reconciliation required.`,
             transaction.id,
           ]
@@ -1217,7 +1218,9 @@ export const mpesaB2CCallback = async (req, res) => {
             OriginatorConversationID,
             ConversationID || null,
             receipt,
-            Number.isFinite(parsedResultCode) ? parsedResultCode : null,
+            Number.isFinite(parsedResultCode)
+              ? parsedResultCode
+              : null,
             ResultDesc || null,
             transaction.id,
           ]
@@ -1245,7 +1248,6 @@ export const mpesaB2CCallback = async (req, res) => {
     }
 
     console.error('B2C Callback Error:', error);
-
     return res.status(500).end();
 
   } finally {
@@ -1261,7 +1263,10 @@ export const mpesaStkCallback = async (req, res) => {
   console.log('========== STK CALLBACK RECEIVED ==========');
   console.log('Received at:', new Date().toISOString());
   console.log('Body keys:', Object.keys(req.body || {}));
-  console.log('Has STK callback:', Boolean(req.body?.Body?.stkCallback));
+  console.log(
+    'Has STK callback:',
+    Boolean(req.body?.Body?.stkCallback)
+  );
 
   let client;
   let transactionStarted = false;
@@ -1273,20 +1278,31 @@ export const mpesaStkCallback = async (req, res) => {
 
     if (!cb) {
       console.warn('[STK Callback] Invalid callback payload.');
-      return res.status(400).json({ message: 'Invalid STK callback.' });
+      return res
+        .status(400)
+        .json({ message: 'Invalid STK callback.' });
     }
 
-    console.log('[STK Callback] CheckoutRequestID:', cb.CheckoutRequestID);
+    console.log(
+      '[STK Callback] CheckoutRequestID:',
+      cb.CheckoutRequestID
+    );
     console.log('[STK Callback] ResultCode:', cb.ResultCode);
 
-    const { CheckoutRequestID, ResultCode, ResultDesc, CallbackMetadata } = cb;
+    const {
+      CheckoutRequestID,
+      ResultCode,
+      ResultDesc,
+      CallbackMetadata,
+    } = cb;
     const rawItems = CallbackMetadata?.Item;
     const items = Array.isArray(rawItems)
       ? rawItems
       : rawItems
         ? [rawItems]
         : [];
-    const getValue = (name) => items.find((i) => i.Name === name)?.Value;
+    const getValue = (name) =>
+      items.find((i) => i.Name === name)?.Value;
 
     const receipt = getValue('MpesaReceiptNumber');
     const paidAmount = getValue('Amount');
@@ -1316,7 +1332,6 @@ export const mpesaStkCallback = async (req, res) => {
       const transaction = txRes.rows[0];
 
       if (['Completed', 'Failed'].includes(transaction.status)) {
-        // Backfill real M-Pesa receipt if reconciler settled earlier with placeholder.
         if (
           transaction.status === 'Completed' &&
           successful &&
@@ -1330,7 +1345,13 @@ export const mpesaStkCallback = async (req, res) => {
                  mpesa_result_code = $2,
                  callback_processed_at = NOW()
              WHERE id = $3`,
-            [receipt, Number.isFinite(parsedResultCode) ? parsedResultCode : null, transaction.id]
+            [
+              receipt,
+              Number.isFinite(parsedResultCode)
+                ? parsedResultCode
+                : null,
+              transaction.id,
+            ]
           );
         }
       } else {
@@ -1339,7 +1360,8 @@ export const mpesaStkCallback = async (req, res) => {
           paidAmount != null &&
           Number.isFinite(Number(paidAmount)) &&
           Math.abs(
-            Number(paidAmount) - Math.round(Number(transaction.amount))
+            Number(paidAmount) -
+              Math.round(Number(transaction.amount))
           ) > 1;
 
         if (amountMismatch) {
@@ -1356,7 +1378,9 @@ export const mpesaStkCallback = async (req, res) => {
              WHERE id = $4`,
             [
               receipt || null,
-              Number.isFinite(parsedResultCode) ? parsedResultCode : null,
+              Number.isFinite(parsedResultCode)
+                ? parsedResultCode
+                : null,
               `STK callback amount mismatch (expected ${transaction.amount}, got ${paidAmount}). Manual reconciliation required.`,
               transaction.id,
             ]
@@ -1409,11 +1433,16 @@ export const mpesaStkCallback = async (req, res) => {
     await client.query('COMMIT');
     transactionStarted = false;
 
-    return res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
+    return res.json({
+      ResultCode: 0,
+      ResultDesc: 'Accepted',
+    });
 
   } catch (error) {
     if (transactionStarted) {
-      try { await client.query('ROLLBACK'); } catch {}
+      try {
+        await client.query('ROLLBACK');
+      } catch {}
     }
     console.error('STK Callback Error:', error);
     return res.status(500).end();
@@ -1433,7 +1462,8 @@ export const mpesaTimeout = async (req, res) => {
   const originatorId = payload.OriginatorConversationID;
   const conversationId = payload.ConversationID;
   const resultDesc =
-    payload.ResultDesc || 'M-Pesa request timed out on Safaricom queue.';
+    payload.ResultDesc ||
+    'M-Pesa request timed out on Safaricom queue.';
 
   if (originatorId || conversationId) {
     const client = await pool.connect();
@@ -1468,7 +1498,8 @@ export const mpesaTimeout = async (req, res) => {
                callback_processed_at = NOW()
            WHERE id = $3`,
           [
-            payload.ResultCode != null && Number.isFinite(Number(payload.ResultCode))
+            payload.ResultCode != null &&
+            Number.isFinite(Number(payload.ResultCode))
               ? Number(payload.ResultCode)
               : null,
             resultDesc,
@@ -1598,7 +1629,8 @@ export const applyStkDarajaOutcome = async (
   const resultDesc = darajaResponse?.ResultDesc || '';
 
   const isSuccess = resultCode === '0';
-  const isFailure = TERMINAL_STK_FAILURE_CODES.includes(resultCode);
+  const isFailure =
+    TERMINAL_STK_FAILURE_CODES.includes(resultCode);
 
   if (!isSuccess && !isFailure) {
     return null;
@@ -1713,7 +1745,8 @@ export const stkQuery = async (req, res) => {
       transactionId: transaction.id,
       inputId: transaction.input_id,
       checkoutRequestId: transaction.checkout_request_id,
-      currentDatabaseStatus: syncedStatus || transaction.status,
+      currentDatabaseStatus:
+        syncedStatus || transaction.status,
       darajaResponse,
     });
 
@@ -1765,7 +1798,6 @@ export const getPendingApprovals = async (req, res) => {
 
   } catch (error) {
     console.error('Pending approvals error:', error);
-
     return res.status(500).json({
       message: 'Unable to load pending approvals.',
     });
@@ -1779,7 +1811,8 @@ export const getPendingApprovals = async (req, res) => {
 export const approvePayment = async (req, res) => {
   return res.status(501).json({
     success: false,
-    message: 'Payment approval workflow has not been implemented yet.',
+    message:
+      'Payment approval workflow has not been implemented yet.',
   });
 };
 
@@ -1854,7 +1887,8 @@ export const markB2CPaymentFailed = async (req, res) => {
 
     return res.json({
       success: true,
-      message: 'Pending payout marked as Failed. You can now retry payment.',
+      message:
+        'Pending payout marked as Failed. You can now retry payment.',
     });
   } catch (error) {
     if (txStarted) {
@@ -1872,22 +1906,30 @@ export const markB2CPaymentFailed = async (req, res) => {
     client.release();
   }
 };
+
 // ============================================================
 // POST /api/payments/test/b2c
 // SANDBOX B2C TEST — DOES NOT CREATE A FARMER PAYMENT
 // ============================================================
 
 export const testB2CPayment = async (req, res) => {
-  // Never allow this test endpoint to run in production.
-  if (String(process.env.MPESA_ENV || '').toLowerCase() !== 'sandbox') {
+  if (
+    String(process.env.MPESA_ENV || '')
+      .trim()
+      .toLowerCase() !== 'sandbox'
+  ) {
     return res.status(403).json({
       success: false,
       message: 'B2C test payments are only allowed in sandbox mode.',
     });
   }
 
-  // Require an explicit test-mode switch.
-  if (String(process.env.MPESA_B2C_TEST_MODE).toLowerCase() !== 'true') {
+  const testModeEnabled =
+    String(process.env.MPESA_B2C_TEST_MODE || '')
+      .trim()
+      .toLowerCase() === 'true';
+
+  if (!testModeEnabled) {
     return res.status(403).json({
       success: false,
       message: 'B2C sandbox test mode is disabled.',
@@ -1903,7 +1945,6 @@ export const testB2CPayment = async (req, res) => {
     });
   }
 
-  // Keep sandbox test amounts small.
   if (amount > 1000) {
     return res.status(400).json({
       success: false,
@@ -1952,8 +1993,8 @@ export const testB2CPayment = async (req, res) => {
   } catch (error) {
     const isRejected = Boolean(
       error.response ||
-      error.isDarajaRejection ||
-      error.isPreRequestError
+        error.isDarajaRejection ||
+        error.isPreRequestError
     );
 
     console.error('[B2C SANDBOX TEST] Request failed:', {
